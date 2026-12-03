@@ -617,31 +617,56 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
             </div>
           </div>
 
-          {/* Send / Resend Confirmation Email Button */}
+          {/* Send / Resend Confirmation Email Button (Only allowed for Confirmed registrations) */}
           <div className="pt-3 border-t border-slate-200">
             <button
               type="button"
-              disabled={isSendingMail}
+              disabled={isSendingMail || currentStatus !== 'confirmed'}
               onClick={async () => {
+                if (currentStatus !== 'confirmed') {
+                  setEmailSentNotice('Blocked: Only confirmed registrations can receive confirmation emails.');
+                  return;
+                }
                 setIsSendingMail(true);
                 setEmailSentNotice(null);
                 try {
-                  const res = await sendRegistrationConfirmationEmail(registration);
-                  setEmailSentNotice(res.message || `Confirmation email dispatched to ${registration.email}!`);
+                  const res = await sendRegistrationConfirmationEmail(
+                    { ...registration, registration_status: currentStatus },
+                    { forceResend: true }
+                  );
+                  setEmailSentNotice(
+                    res.success
+                      ? (res.message || `Confirmation email scheduled for ${registration.email}!`)
+                      : (res.error || 'Confirmation email blocked.')
+                  );
                 } catch (e: any) {
                   setEmailSentNotice(`Failed: ${e.message}`);
                 } finally {
                   setIsSendingMail(false);
                 }
               }}
-              className="w-full py-2.5 px-3 rounded-xl border border-blue-300 bg-blue-50 hover:bg-blue-100 text-[#2B59FF] font-mono text-xs font-bold transition-colors flex items-center justify-center gap-1.5"
+              className={`w-full py-2.5 px-3 rounded-xl border font-mono text-xs font-bold transition-colors flex items-center justify-center gap-1.5 ${
+                currentStatus === 'confirmed'
+                  ? 'border-blue-300 bg-blue-50 hover:bg-blue-100 text-[#2B59FF]'
+                  : 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed'
+              }`}
             >
               <Mail className="w-3.5 h-3.5" />
-              <span>{isSendingMail ? 'Dispatching Confirmation Email...' : 'Send Official Confirmation Email'}</span>
+              <span>
+                {currentStatus !== 'confirmed'
+                  ? 'Confirm Registration to Enable Email'
+                  : isSendingMail
+                  ? 'Scheduling Confirmation Email...'
+                  : 'Send Official Confirmation Email (30s Queue)'}
+              </span>
             </button>
             {emailSentNotice && (
-              <p className="font-mono text-[11px] text-center text-emerald-700 mt-1.5 font-bold">
-                ✓ {emailSentNotice}
+              <p className={`font-mono text-[11px] text-center mt-1.5 font-bold ${
+                emailSentNotice.startsWith('Blocked:') || emailSentNotice.startsWith('Failed:')
+                  ? 'text-red-600'
+                  : 'text-emerald-700'
+              }`}>
+                {emailSentNotice}
               </p>
             )}
           </div>

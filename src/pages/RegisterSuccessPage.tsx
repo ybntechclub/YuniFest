@@ -20,12 +20,12 @@ export const RegisterSuccessPage: React.FC = () => {
   const [imgFailed, setImgFailed] = React.useState(false);
 
   const handleResendEmail = async () => {
-    if (!registration) return;
+    if (!registration || registration.registration_status !== 'confirmed') return;
     setIsResending(true);
     setResendStatus(null);
     try {
-      const res = await sendRegistrationConfirmationEmail(registration);
-      setResendStatus(res.message || 'Confirmation email dispatched!');
+      const res = await sendRegistrationConfirmationEmail(registration, { forceResend: true });
+      setResendStatus(res.success ? (res.message || 'Confirmation email scheduled!') : (res.error || 'Email cannot be sent yet.'));
     } catch {
       setResendStatus('Failed to send email. Check connection.');
     } finally {
@@ -76,7 +76,8 @@ export const RegisterSuccessPage: React.FC = () => {
     );
   }
 
-  const isPending = registration.registration_status === 'pending';
+  const isConfirmed = registration.registration_status === 'confirmed';
+  const isPending = !isConfirmed;
 
   return (
     <div className="min-h-screen pt-28 pb-20 bg-[#F6F7F9] text-slate-950">
@@ -244,11 +245,11 @@ export const RegisterSuccessPage: React.FC = () => {
               </div>
 
               {/* Email Dispatch Notice */}
-              {isPending ? (
+              {!isConfirmed ? (
                 <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-xs font-mono text-blue-950">
                   <Mail className="w-4 h-4 text-[#2B59FF] shrink-0" />
                   <span>
-                    Official Confirmation Email &amp; Entry Token will be dispatched to <strong>{registration.email}</strong> automatically once the Accounts Team verifies your transaction ID.
+                    Official Confirmation Email &amp; Entry Token will be dispatched to <strong>{registration.email}</strong> automatically once the Accounts Team confirms your registration.
                   </span>
                 </div>
               ) : (

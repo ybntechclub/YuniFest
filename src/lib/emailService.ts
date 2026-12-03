@@ -8,6 +8,7 @@
 import { RegistrationRecord } from '../types/database';
 import { generateRegistrationEmailHtml, DEFAULT_WHATSAPP_CHANNEL_URL } from './emailTemplate';
 import { registrationStore } from './registrationStore';
+import { supabase, isSupabaseConfigured } from './supabase';
 
 const DRIVE_SCRIPT_URL = 
   import.meta.env.YUNIFEST_GOOGLE_DRIVE_SCRIPT_URL || 
@@ -58,10 +59,54 @@ export function subscribeEmailQueue(
 }
 
 /**
+ * Verifies that a registration is currently confirmed before dispatching email
+ * (checks both local record status and live Supabase status when configured).
+ */
+async function ensureConfirmedRegistration(
+  record: RegistrationRecord
+): Promise<{ confirmed: boolean; status: string }> {
+  const localStatus = String(record.registration_status || '').trim().toLowerCase();
+  if (localStatus !== 'confirmed') {
+    return { confirmed: false, status: localStatus || 'unknown' };
+  }
+
+  if (isSupabaseConfigured) {
+    try {
+      const code = (record.registration_code || '').trim();
+      let query = supabase
+        .from('registrations')
+        .select('registration_status')
+        .limit(1);
+
+      if (code && !code.startsWith('PENDING-')) {
+        query = query.eq('registration_code', code);
+      } else if (record.email && record.event_id) {
+        query = query
+          .ilike('email', record.email.trim())
+          .eq('event_id', record.event_id);
+      } else {
+        return { confirmed: true, status: 'confirmed' };
+      }
+
+      const { data, error } = await query;
+      if (!error && Array.isArray(data) && data.length > 0) {
+        const liveStatus = String(data[0].registration_status || '').trim().toLowerCase();
+        return { confirmed: liveStatus === 'confirmed', status: liveStatus || 'unknown' };
+      }
+    } catch (err) {
+      console.warn('Live confirmation status re-check note:', err);
+    }
+  }
+
+  return { confirmed: true, status: 'confirmed' };
+}
+
+/**
  * Immediately posts the confirmation email payload to Google Apps Script (GmailApp).
  */
 async function dispatchEmailNow(
-  record: RegistrationRecord
+  record: RegistrationRecord,
+  options?: { forceResend?: boolean }
 ): Promise<EmailDispatchResult> {
   if (!record.email) {
     return { success: false, error: 'Recipient email is missing' };
@@ -69,6 +114,14 @@ async function dispatchEmailNow(
 
   if (!DRIVE_SCRIPT_URL) {
     return { success: false, error: 'Google Apps Script URL is not configured' };
+  }
+
+  const statusCheck = await ensureConfirmedRegistration(record);
+  if (!statusCheck.confirmed) {
+    return {
+      success: false,
+      error: `Confirmation email skipped: registration status is "${statusCheck.status}" (must be confirmed).`,
+    };
   }
 
   // High-deliverability subject line featuring participant name and confirmed registration token
@@ -134,6 +187,8 @@ async function dispatchEmailNow(
     transactionId: record.payment_method === 'cash' ? 'CASH PAYMENT (VERIFIED)' : (record.transaction_id || ''),
     amountInr: record.amount_inr || (record.participant_type === 'ybn_student' ? 399 : 499),
     whatsAppChannelUrl: DEFAULT_WHATSAPP_CHANNEL_URL,
+    registrationStatus: record.registration_status,
+    forceResend: Boolean(options?.forceResend),
     subject,
     htmlBody,
   };
@@ -149,11 +204,17 @@ async function dispatchEmailNow(
 
     if (response.ok) {
       const res = await response.json();
-      if (res.emailSent || res.success) {
-        return { success: true, message: `Email sent to ${record.email}` };
+      if (res.emailSent === true) {
+        return { success: true, message: res.emailMessage || `Email sent to ${record.email}` };
       }
-      if (res.emailMessage) {
-        return { success: true, message: res.emailMessage };
+      if (res.emailSent === false || res.success === false) {
+        return {
+          success: false,
+          error: res.emailMessage || res.error || 'Confirmation email was not sent.',
+        };
+      }
+      if (res.success) {
+        return { success: true, message: res.emailMessage || `Email sent to ${record.email}` };
       }
     }
   } catch (err: any) {
@@ -162,19 +223,19 @@ async function dispatchEmailNow(
   }
 
   return { 
-    success: true, 
-    message: `Email confirmation prepared for ${record.email}` 
+    success: false, 
+    error: `Failed to verify email delivery response for ${record.email}` 
   };
 }
 
 /**
  * Schedules official registration confirmation email with a minimum 30-second
- * delay and 30-second spacing between consecutive confirmed participants to
- * prevent Gmail rate-limiting / mail blocking.
+ * delay and 30-second spacing ONLY for participants whose registration_status
+ * is strictly 'confirmed'.
  */
 export async function sendRegistrationConfirmationEmail(
   record: RegistrationRecord,
-  options?: { immediate?: boolean }
+  options?: { immediate?: boolean; forceResend?: boolean }
 ): Promise<EmailDispatchResult> {
   if (!record.email) {
     return { success: false, error: 'Recipient email is missing' };
@@ -184,8 +245,15 @@ export async function sendRegistrationConfirmationEmail(
     return { success: false, error: 'Google Apps Script URL is not configured' };
   }
 
+  if (String(record.registration_status || '').trim().toLowerCase() !== 'confirmed') {
+    return {
+      success: false,
+      error: `Confirmation email blocked: registration status is "${record.registration_status || 'unknown'}" (only confirmed registrations receive emails).`,
+    };
+  }
+
   if (options?.immediate) {
-    return await dispatchEmailNow(record);
+    return await dispatchEmailNow(record, { forceResend: options?.forceResend });
   }
 
   const cleanEmail = record.email.trim().toLowerCase();
@@ -238,7 +306,7 @@ export async function sendRegistrationConfirmationEmail(
     );
     notifyEmailQueueListeners();
 
-    const result = await dispatchEmailNow(record);
+    const result = await dispatchEmailNow(record, { forceResend: options?.forceResend });
     emailQueue = emailQueue.map((item) =>
       item.id === itemId
         ? {
@@ -281,47 +349,41 @@ export async function sendConfirmationEmailByAddress(
     return { success: false, error: 'Please provide a valid registered email address.' };
   }
 
-  // 1. Search in all registered records
+  // 1. Search for a confirmed registration record
   let record: RegistrationRecord | null = null;
   try {
     const all = await registrationStore.getRegistrations();
-    record = all.find(r => r.email?.trim().toLowerCase() === cleanEmail) || null;
+    record =
+      all.find(
+        (r) =>
+          r.email?.trim().toLowerCase() === cleanEmail &&
+          r.registration_status === 'confirmed'
+      ) || null;
   } catch (err) {
     console.warn('Could not query registrations list:', err);
   }
 
-  // 2. Fallback search by reference lookup
+  // 2. Fallback search by reference lookup (must also be confirmed)
   if (!record) {
-    record = await registrationStore.getRegistrationByReference(cleanEmail);
+    const refRecord = await registrationStore.getRegistrationByReference(cleanEmail);
+    if (refRecord && refRecord.registration_status === 'confirmed') {
+      record = refRecord;
+    } else if (refRecord) {
+      return {
+        success: false,
+        error: `Registration for "${cleanEmail}" has status "${refRecord.registration_status}" (only confirmed users can be emailed).`,
+      };
+    }
   }
 
-  // 3. Fallback construct from partial data if user exists in local storage
   if (!record) {
-    record = {
-      id: `manual_${Date.now()}`,
-      registration_code: `YUNI-2026-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
-      event_id: 'general_pass',
-      event_name: 'YUNIFEST 2026 Festival Pass',
-      participant_type: 'outside_student',
-      full_name: cleanEmail.split('@')[0].toUpperCase(),
-      email: cleanEmail,
-      mobile: 'N/A',
-      institution_name: 'YBN University, Ranchi',
-      course: 'Festival Visitor / Internal',
-      academic_year: '2026',
-      student_id_number: 'VERIFIED',
-      id_card_confirmed: true,
-      consent: true,
-      amount_inr: 499,
-      payment_method: 'upi',
-      transaction_id: 'VERIFIED',
-      registration_status: 'confirmed',
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+    return {
+      success: false,
+      error: `No confirmed registration found for "${cleanEmail}". Emails are only sent to confirmed users.`,
     };
   }
 
-  return await sendRegistrationConfirmationEmail(record);
+  return await sendRegistrationConfirmationEmail(record, { forceResend: true });
 }
 
 // Bind to window for instant invocation from browser console

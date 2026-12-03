@@ -115,14 +115,8 @@ export const MyPassPage: React.FC = () => {
     updated_at: new Date().toISOString(),
   };
 
-  const qrData = JSON.stringify({
-    code: displayRecord.registration_code,
-    name: displayRecord.full_name,
-    email: displayRecord.email,
-    enroll: displayRecord.student_id_number,
-    status: isVerified ? 'confirmed' : 'pending',
-    fest: 'YUNIFEST 2026',
-  });
+  // Encode the exact registration pass ID so downloaded ID card QR matches the confirmation email QR
+  const qrData = (displayRecord.registration_code || 'YUNI-2026-VIP').trim();
 
   // Cross-browser rounded rectangle helper for HTML5 Canvas
   const drawRoundRect = (
