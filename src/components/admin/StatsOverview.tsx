@@ -15,6 +15,8 @@ export const StatsOverview: React.FC<StatsOverviewProps> = ({ registrations, eve
   
   const confirmedCount = registrations.filter(r => r.registration_status === 'confirmed').length;
   const pendingCount = registrations.filter(r => r.registration_status === 'pending').length;
+  const cashCount = registrations.filter(r => r.payment_method === 'cash').length;
+  const onlineCount = registrations.length - cashCount;
 
   // Treasure Hunting tracking (Accurate segregation by Team Name, max 6 teams, 5 members each)
   const treasureSlots = registrationStore.getTreasureHuntingTeams(registrations);
@@ -89,7 +91,7 @@ export const StatsOverview: React.FC<StatsOverviewProps> = ({ registrations, eve
             </div>
           </div>
           <p className="text-[11px] text-slate-500 font-mono mt-1">
-            Pre-verified for check-in gates
+            {cashCount} Cash • {onlineCount} Online (UPI)
           </p>
         </div>
 

@@ -6,7 +6,8 @@ import { sendRegistrationConfirmationEmail } from '../../lib/emailService';
 import { 
   CreditCard, Copy, Check, Upload, AlertCircle, ArrowLeft, 
   ShieldCheck, Clock, CheckCircle2, QrCode, FileImage, Sparkles,
-  FileText, Smartphone, ExternalLink, Download, HelpCircle
+  FileText, Smartphone, ExternalLink, Download, HelpCircle,
+  Banknote, KeyRound, Eye, EyeOff
 } from 'lucide-react';
 
 interface PaymentStepProps {
@@ -63,6 +64,11 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
   const beneficiaryName = "CONFERENCE AND SEMINAR YBN UNIVERSITY";
   const partnerBank = "Federal Bank";
 
+  const [paymentMode, setPaymentMode] = useState<'upi' | 'cash'>('upi');
+  const [cashAmount, setCashAmount] = useState<string>(String(amount));
+  const [cashPin, setCashPin] = useState('');
+  const [showCashPin, setShowCashPin] = useState(false);
+
   const [transactionId, setTransactionId] = useState('');
   const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
@@ -71,6 +77,11 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handlePaymentModeSwitch = (mode: 'upi' | 'cash') => {
+    setPaymentMode(mode);
+    setError(null);
+  };
 
 
 
@@ -180,6 +191,81 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
     e.preventDefault();
     setError(null);
 
+    const commonInput = {
+      event_id: selectedEvent.id,
+      participant_type: participantType,
+      full_name: formData.fullName.trim(),
+      email: formData.email.trim().toLowerCase(),
+      mobile: formData.mobile.trim(),
+      institution_name: formData.institutionName.trim(),
+      institution_location: formData.institutionLocation?.trim() || "Ranchi, Jharkhand",
+      department: formData.department?.trim(),
+      course: formData.course.trim(),
+      academic_year: formData.academicYear,
+      semester: formData.semester,
+      student_id_number: formData.studentIdNumber.trim(),
+      id_card_confirmed: formData.idCardConfirmed,
+      participation_category: formData.participationCategory,
+      team_name: formData.teamName?.trim(),
+      team_details: formData.teamDetails?.trim(),
+      event_specific_data: formData.eventSpecificData,
+      consent: formData.consent,
+    };
+
+    if (paymentMode === 'cash') {
+      const parsedCashAmount = Number(cashAmount);
+      if (!Number.isFinite(parsedCashAmount) || parsedCashAmount <= 0) {
+        setError("Please enter a valid cash amount in INR.");
+        return;
+      }
+
+      const trimmedPin = cashPin.trim();
+      if (!trimmedPin) {
+        setError("Please enter the authorized Cash Mode PIN.");
+        return;
+      }
+
+      if (!registrationStore.isCashModeConfigured()) {
+        setError("Cash Mode PIN is not configured in environment variables.");
+        return;
+      }
+
+      if (!registrationStore.verifyCashModePin(trimmedPin)) {
+        setError("Invalid Cash Mode PIN. Please enter the correct organizer PIN from configuration.");
+        return;
+      }
+
+      setIsSubmitting(true);
+      try {
+        const nowIso = new Date().toISOString();
+        const result = await registrationStore.submitRegistration({
+          ...commonInput,
+          amount_inr: Math.round(parsedCashAmount),
+          payment_method: 'cash',
+          cash_pin: trimmedPin,
+          payment_timestamp: nowIso,
+        });
+
+        if (!result.success || !result.data) {
+          setError(result.error || "Failed to complete cash registration. Please try again.");
+          setIsSubmitting(false);
+          return;
+        }
+
+        try {
+          await sendRegistrationConfirmationEmail(result.data);
+        } catch (mailErr) {
+          console.warn('Cash registration confirmation email note:', mailErr);
+        }
+
+        onSuccess(result.data);
+      } catch (err: any) {
+        setError(err.message || "An unexpected error occurred while processing cash payment.");
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
     const cleanUtr = transactionId.trim();
     if (!/^\d{12}$/.test(cleanUtr)) {
       setError("Only a 12-digit numeric UTR number is allowed. Transaction IDs (letters or non-12-digit numbers) are not accepted.");
@@ -223,24 +309,7 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
       }
 
       const result = await registrationStore.submitRegistration({
-        event_id: selectedEvent.id,
-        participant_type: participantType,
-        full_name: formData.fullName.trim(),
-        email: formData.email.trim().toLowerCase(),
-        mobile: formData.mobile.trim(),
-        institution_name: formData.institutionName.trim(),
-        institution_location: formData.institutionLocation?.trim() || "Ranchi, Jharkhand",
-        department: formData.department?.trim(),
-        course: formData.course.trim(),
-        academic_year: formData.academicYear,
-        semester: formData.semester,
-        student_id_number: formData.studentIdNumber.trim(),
-        id_card_confirmed: formData.idCardConfirmed,
-        participation_category: formData.participationCategory,
-        team_name: formData.teamName?.trim(),
-        team_details: formData.teamDetails?.trim(),
-        event_specific_data: formData.eventSpecificData,
-        consent: formData.consent,
+        ...commonInput,
         amount_inr: amount,
         payment_method: 'upi',
         transaction_id: transactionId.trim(),
@@ -278,7 +347,9 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
             Registration Fee Payment
           </h2>
           <p className="font-display text-xs sm:text-sm text-slate-600 mt-1">
-            Official merchant payment gateway via Federal Bank UPI.
+            {paymentMode === 'cash'
+              ? 'Authorized on-campus Cash Counter registration with PIN verification.'
+              : 'Official merchant payment gateway via Federal Bank UPI.'}
           </p>
         </div>
 
@@ -293,7 +364,7 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
       </div>
 
       {/* Pricing Pill Summary */}
-      <div className="p-5 rounded-2xl bg-[#F6F7F9] border-[1.5px] border-slate-900 mb-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="p-5 rounded-2xl bg-[#F6F7F9] border-[1.5px] border-slate-900 mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <span className="font-mono text-[10px] uppercase font-bold text-slate-500 tracking-wider block">
             {isVisitorGaming
@@ -311,16 +382,214 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
         </div>
 
         <div className="text-right sm:text-right shrink-0">
-          <span className="font-mono text-[10px] uppercase font-bold text-slate-500 block">TOTAL PAYABLE:</span>
+          <span className="font-mono text-[10px] uppercase font-bold text-slate-500 block">
+            {paymentMode === 'cash' ? 'CASH AMOUNT:' : 'TOTAL PAYABLE:'}
+          </span>
           <div className="font-headline font-black text-3xl sm:text-4xl text-[#2B59FF] tracking-tight">
-            ₹{amount}
+            ₹{paymentMode === 'cash' && Number(cashAmount) > 0 ? Math.round(Number(cashAmount)) : amount}
           </div>
           <span className="font-mono text-[10px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-300 font-bold">
-            Verified Pass Entry Fee
+            {paymentMode === 'cash' ? 'Cash Mode Selected' : 'Verified Pass Entry Fee'}
           </span>
         </div>
       </div>
 
+      {/* Payment Mode Selector (Default: Online Payment; click Cash Mode to open Cash Panel) */}
+      <div className="mb-8">
+        <span className="block text-[11px] font-mono font-bold uppercase tracking-wider text-slate-600 mb-2">
+          Select Payment Mode
+        </span>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            onClick={() => handlePaymentModeSwitch('upi')}
+            className={`flex items-center gap-3 p-4 rounded-2xl border-[1.5px] text-left transition-all ${
+              paymentMode === 'upi'
+                ? 'bg-slate-950 text-white border-slate-950 shadow-solid-pop'
+                : 'bg-[#F6F7F9] text-slate-800 border-slate-300 hover:border-slate-900'
+            }`}
+          >
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              paymentMode === 'upi'
+                ? 'bg-[#2B59FF] text-white border-blue-400'
+                : 'bg-white text-slate-700 border-slate-300'
+            }`}>
+              <QrCode className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-headline font-bold text-sm flex items-center gap-2">
+                <span>Online Payment (UPI)</span>
+                {paymentMode === 'upi' && (
+                  <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#CCFF00] text-slate-950 font-black">
+                    ACTIVE
+                  </span>
+                )}
+              </div>
+              <p className={`font-mono text-[11px] truncate ${paymentMode === 'upi' ? 'text-slate-300' : 'text-slate-500'}`}>
+                Scan QR &amp; submit 12-digit UTR
+              </p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handlePaymentModeSwitch('cash')}
+            className={`flex items-center gap-3 p-4 rounded-2xl border-[1.5px] text-left transition-all ${
+              paymentMode === 'cash'
+                ? 'bg-slate-950 text-white border-slate-950 shadow-solid-pop'
+                : 'bg-[#F6F7F9] text-slate-800 border-slate-300 hover:border-slate-900'
+            }`}
+          >
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              paymentMode === 'cash'
+                ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                : 'bg-white text-emerald-700 border-slate-300'
+            }`}>
+              <Banknote className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="font-headline font-bold text-sm flex items-center gap-2">
+                <span>Cash Mode</span>
+                {paymentMode === 'cash' && (
+                  <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#CCFF00] text-slate-950 font-black">
+                    OPEN
+                  </span>
+                )}
+              </div>
+              <p className={`font-mono text-[11px] truncate ${paymentMode === 'cash' ? 'text-slate-300' : 'text-slate-500'}`}>
+                Enter amount &amp; Cash Mode PIN
+              </p>
+            </div>
+          </button>
+        </div>
+      </div>
+
+      {paymentMode === 'cash' ? (
+        /* Authorized Cash Mode Panel */
+        <form onSubmit={handleSubmit} className="space-y-6 pt-2">
+          <div className="p-5 sm:p-6 rounded-3xl bg-emerald-50/70 border-[1.5px] border-slate-900 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-900/10">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-slate-950 text-[#CCFF00] flex items-center justify-center">
+                  <Banknote className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="font-mono text-[10px] font-bold uppercase tracking-widest text-emerald-800 block">
+                    ON-CAMPUS CASH COUNTER // PIN PROTECTED
+                  </span>
+                  <h3 className="font-headline font-black text-lg text-slate-950">
+                    Cash Payment Verification
+                  </h3>
+                </div>
+              </div>
+              <span className="font-mono text-[10px] font-bold px-2.5 py-1 rounded-full bg-white border border-slate-900 text-slate-950">
+                Standard Fee: ₹{amount}
+              </span>
+            </div>
+
+            {error && (
+              <div className="p-4 rounded-2xl bg-red-50 border-[1.5px] border-red-500 text-red-900 text-xs font-mono flex items-start gap-3">
+                <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <div>
+                  <strong className="block font-bold">Cash Payment Blocked:</strong>
+                  <span>{error}</span>
+                </div>
+              </div>
+            )}
+
+            {/* Amount Input */}
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-mono font-bold uppercase tracking-wider text-slate-700">
+                  Cash Amount Received (INR) <span className="text-red-600">*</span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setCashAmount(String(amount))}
+                  className="font-mono text-[10px] font-bold text-[#2B59FF] hover:underline"
+                >
+                  Reset to ₹{amount}
+                </button>
+              </div>
+              <div className="relative">
+                <span className="absolute left-4 top-1/2 -translate-y-1/2 font-headline font-black text-base text-slate-600">
+                  ₹
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  required
+                  value={cashAmount}
+                  onChange={(e) => setCashAmount(e.target.value)}
+                  placeholder={String(amount)}
+                  className="w-full pl-9 pr-4 py-3 rounded-2xl bg-white border-[1.5px] border-slate-900 focus:border-[#2B59FF] text-sm font-mono font-bold text-slate-950 focus:outline-none transition-colors"
+                />
+              </div>
+              <p className="font-mono text-[11px] text-slate-600 mt-1">
+                Enter the cash amount collected for this registration (default tier fee: ₹{amount}).
+              </p>
+            </div>
+
+            {/* Cash Mode PIN Input */}
+            <div>
+              <label className="block text-xs font-mono font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                Authorized Cash Mode PIN <span className="text-red-600">*</span>
+              </label>
+              <div className="relative">
+                <KeyRound className="w-4 h-4 text-slate-500 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type={showCashPin ? "text" : "password"}
+                  required
+                  autoComplete="off"
+                  value={cashPin}
+                  onChange={(e) => setCashPin(e.target.value)}
+                  placeholder="Enter authorized Cash Mode PIN"
+                  className="w-full pl-11 pr-12 py-3 rounded-2xl bg-white border-[1.5px] border-slate-900 focus:border-[#2B59FF] text-sm font-mono font-bold tracking-wider text-slate-950 focus:outline-none transition-colors"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowCashPin((prev) => !prev)}
+                  className="absolute right-3.5 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-950"
+                  aria-label={showCashPin ? "Hide PIN" : "Show PIN"}
+                >
+                  {showCashPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+              <p className="font-mono text-[11px] text-slate-600 mt-1">
+                Only authorized YUNIFEST cash desk coordinators have the Cash Mode PIN.
+              </p>
+            </div>
+
+            {/* Cash Instant Confirmation Notice */}
+            <div className="p-4 rounded-2xl bg-[#FEF08A]/50 border border-slate-900 text-xs text-slate-800 space-y-1 font-display">
+              <div className="flex items-center gap-2 font-headline font-bold text-slate-950 uppercase text-[11px]">
+                <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                <span>Instant Cash Receipt &amp; Pass Issuance:</span>
+              </div>
+              <p className="text-slate-700 leading-relaxed text-xs">
+                Once the cash amount and authorized PIN are verified, this registration will be marked <strong>Confirmed (Cash Paid)</strong> immediately and tracked under Cash Payments in the Admin Portal.
+              </p>
+            </div>
+
+            <div className="pt-1">
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="btn-voltage w-full py-4 text-xs sm:text-sm font-bold uppercase tracking-wider justify-center shadow-solid-pop hover:-translate-y-0.5 transition-all"
+              >
+                <span>
+                  {isSubmitting
+                    ? "VERIFYING PIN & ISSUING PASS..."
+                    : `CONFIRM CASH PAYMENT (₹${Number(cashAmount) > 0 ? Math.round(Number(cashAmount)) : amount})`}
+                </span>
+                <CheckCircle2 className="w-4 h-4 ml-1" />
+              </button>
+            </div>
+          </div>
+        </form>
+      ) : (
+        <>
       {/* QR Code & UPI Instructions */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-8 items-start">
         
@@ -627,6 +896,8 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
         </div>
 
       </form>
+        </>
+      )}
 
     </div>
   );

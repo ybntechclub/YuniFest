@@ -11,7 +11,8 @@ import { LiveQRCodeModal } from '../components/admin/LiveQRCodeModal';
 import { TreasureHuntTeamsView } from '../components/admin/TreasureHuntTeamsView';
 import { GamingTeamsView } from '../components/admin/GamingTeamsView';
 import { FoodStallTeamsView } from '../components/admin/FoodStallTeamsView';
-import { sendRegistrationConfirmationEmail } from '../lib/emailService';
+import { sendRegistrationConfirmationEmail, subscribeEmailQueue, QueuedEmailItem } from '../lib/emailService';
+import { Clock, CheckCircle, AlertCircle, Mail } from 'lucide-react';
 
 export const AdminDashboardPage: React.FC = () => {
   const navigate = useNavigate();
@@ -20,9 +21,22 @@ export const AdminDashboardPage: React.FC = () => {
   const [events, setEvents] = useState<EventItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Modals
+  // Modals & Email Queue Status
   const [selectedReg, setSelectedReg] = useState<RegistrationRecord | null>(null);
   const [isLiveQROpen, setIsLiveQROpen] = useState(false);
+  const [emailQueue, setEmailQueue] = useState<QueuedEmailItem[]>([]);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    return subscribeEmailQueue(setEmailQueue);
+  }, []);
+
+  useEffect(() => {
+    const hasPending = emailQueue.some((item) => item.status === 'queued' || item.status === 'sending');
+    if (!hasPending) return;
+    const interval = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [emailQueue]);
 
   // Auth Guard
   useEffect(() => {
@@ -105,6 +119,62 @@ export const AdminDashboardPage: React.FC = () => {
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
+        {emailQueue.length > 0 && (
+          <div className="mb-6 p-4 rounded-2xl bg-slate-950 text-white border-[1.5px] border-slate-900 shadow-solid-pop space-y-2 font-mono text-xs">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 font-bold text-[#CCFF00]">
+                <Mail className="w-4 h-4" />
+                <span>ANTI-BLOCK EMAIL QUEUE (30s SPACING ACTIVE)</span>
+              </div>
+              <span className="text-[11px] text-slate-300">
+                Keep this tab open until scheduled emails finish sending
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+              {emailQueue.map((item) => {
+                const secsLeft = Math.max(0, Math.ceil((item.scheduledAt - nowTick) / 1000));
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/10 border border-white/15"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-white truncate">{item.fullName}</div>
+                      <div className="text-[10px] text-slate-300 truncate">{item.email}</div>
+                    </div>
+                    {item.status === 'queued' && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-black text-[10px] shrink-0">
+                        <Clock className="w-3 h-3" />
+                        <span>{secsLeft}s</span>
+                      </span>
+                    )}
+                    {item.status === 'sending' && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-400 text-slate-950 font-black text-[10px] shrink-0">
+                        Sending...
+                      </span>
+                    )}
+                    {item.status === 'sent' && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-400 text-slate-950 font-black text-[10px] shrink-0">
+                        <CheckCircle className="w-3 h-3" />
+                        <span>Sent</span>
+                      </span>
+                    )}
+                    {item.status === 'failed' && (
+                      <span
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-400 text-slate-950 font-black text-[10px] shrink-0"
+                        title={item.message}
+                      >
+                        <AlertCircle className="w-3 h-3" />
+                        <span>Failed</span>
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {isLoading ? (
           <div className="py-24 text-center">
             <div className="w-8 h-8 border-2 border-slate-900 border-t-transparent rounded-full animate-spin mx-auto mb-4" />

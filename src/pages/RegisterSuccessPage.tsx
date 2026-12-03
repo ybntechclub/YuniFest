@@ -290,7 +290,11 @@ export const RegisterSuccessPage: React.FC = () => {
             <div className="text-center max-w-2xl mx-auto mb-8">
               <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-emerald-100 border border-emerald-500/40 text-xs font-mono font-bold text-emerald-900 uppercase tracking-wider mb-4 shadow-sm">
                 <CheckCircle2 className="w-4 h-4 text-emerald-700" />
-                <span>Payment Verified &amp; Confirmed</span>
+                <span>
+                  {registration.payment_method === 'cash'
+                    ? 'Cash Payment Verified & Confirmed'
+                    : 'Payment Verified & Confirmed'}
+                </span>
               </div>
               <h1 className="font-headline font-black text-3xl sm:text-5xl text-slate-950 tracking-tight uppercase mb-2">
                 YOU'RE IN FOR{' '}
@@ -299,7 +303,9 @@ export const RegisterSuccessPage: React.FC = () => {
                 </span>
               </h1>
               <p className="text-xs sm:text-sm text-slate-600 leading-relaxed font-display">
-                Your payment and registration have been verified. Save, print or screenshot your official QR pass below for campus check-in.
+                {registration.payment_method === 'cash'
+                  ? `Cash payment of ₹${registration.amount_inr || (registration.participant_type === 'ybn_student' ? 399 : 499)} has been verified at the desk. Save, print or screenshot your official QR pass below for campus check-in.`
+                  : 'Your payment and registration have been verified. Save, print or screenshot your official QR pass below for campus check-in.'}
               </p>
             </div>
 

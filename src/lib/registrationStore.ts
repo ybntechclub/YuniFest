@@ -439,9 +439,32 @@ class RegistrationStore {
     return { available: true };
   }
 
+  // Verify organizer Cash Mode authorization PIN strictly from environment config
+  private getConfiguredCashPin(): string {
+    return (
+      import.meta.env.YUNIFEST_CASH_MODE_PIN ||
+      import.meta.env.VITE_CASH_MODE_PIN ||
+      ''
+    ).trim();
+  }
+
+  isCashModeConfigured(): boolean {
+    return this.getConfiguredCashPin().length > 0;
+  }
+
+  verifyCashModePin(pin: string): boolean {
+    const expectedPin = this.getConfiguredCashPin();
+    return Boolean(expectedPin && pin && pin.trim() === expectedPin);
+  }
+
   // Submit a new registration
-  async submitRegistration(input: Omit<RegistrationRecord, 'id' | 'registration_code' | 'created_at' | 'registration_status'>): Promise<{ success: boolean; data?: RegistrationRecord; error?: string }> {
-    const event = this.getEventBySlugOrId(input.event_id);
+  async submitRegistration(
+    input: Omit<RegistrationRecord, 'id' | 'registration_code' | 'created_at' | 'registration_status'> & { cash_pin?: string }
+  ): Promise<{ success: boolean; data?: RegistrationRecord; error?: string }> {
+    const { cash_pin, ...registrationInput } = input;
+    const isCashPayment = registrationInput.payment_method === 'cash';
+
+    const event = this.getEventBySlugOrId(registrationInput.event_id);
     if (!event) {
       return { success: false, error: "Selected event not found." };
     }
@@ -451,12 +474,12 @@ class RegistrationStore {
     }
 
     // Check eligibility
-    if (input.participant_type === 'outside_student' && event.eligible_participant_types === 'ybn_only') {
+    if (registrationInput.participant_type === 'outside_student' && event.eligible_participant_types === 'ybn_only') {
       return { success: false, error: `This event is restricted to bonafide YBN University students only.` };
     }
 
     // Capacity verification
-    const capacityStatus = this.checkCapacityAvailable(input.event_id);
+    const capacityStatus = this.checkCapacityAvailable(registrationInput.event_id);
     if (!capacityStatus.available) {
       return {
         success: false,
@@ -465,7 +488,7 @@ class RegistrationStore {
     }
 
     // 1. Mobile number validation (strictly 10 digits)
-    const cleanMobile = input.mobile.replace(/\D/g, '');
+    const cleanMobile = registrationInput.mobile.replace(/\D/g, '');
     if (cleanMobile.length !== 10) {
       return { 
         success: false, 
@@ -473,21 +496,43 @@ class RegistrationStore {
       };
     }
 
-    // 2. Strict 12-digit numeric UTR validation & uniqueness check (across all registrations)
-    const utrCheck = await this.checkUtrAvailability(input.transaction_id || '');
-    if (!utrCheck.available) {
-      return {
-        success: false,
-        error: utrCheck.error
-      };
+    // 2. Payment verification: Cash Mode PIN + amount OR 12-digit numeric UTR uniqueness
+    if (isCashPayment) {
+      if (!this.isCashModeConfigured()) {
+        return {
+          success: false,
+          error: 'Cash Mode PIN is not configured in environment variables (YUNIFEST_CASH_MODE_PIN).'
+        };
+      }
+      if (!this.verifyCashModePin(cash_pin || '')) {
+        return {
+          success: false,
+          error: 'Invalid Cash Mode PIN. Please enter the authorized organizer PIN to complete cash payment.'
+        };
+      }
+      const cashAmt = Number(registrationInput.amount_inr);
+      if (!Number.isFinite(cashAmt) || cashAmt <= 0) {
+        return {
+          success: false,
+          error: 'Please enter a valid positive cash amount in INR.'
+        };
+      }
+    } else {
+      const utrCheck = await this.checkUtrAvailability(registrationInput.transaction_id || '');
+      if (!utrCheck.available) {
+        return {
+          success: false,
+          error: utrCheck.error
+        };
+      }
     }
 
     // 3. Student ID & Email duplicate check
-    const cleanStudentId = input.student_id_number.trim().toLowerCase();
-    const cleanEmail = input.email.trim().toLowerCase();
+    const cleanStudentId = registrationInput.student_id_number.trim().toLowerCase();
+    const cleanEmail = registrationInput.email.trim().toLowerCase();
 
     const isDuplicate = this.registrations.some(
-      r => r.event_id === input.event_id &&
+      r => r.event_id === registrationInput.event_id &&
            (r.student_id_number.trim().toLowerCase() === cleanStudentId ||
             r.email.trim().toLowerCase() === cleanEmail)
     );
@@ -495,23 +540,28 @@ class RegistrationStore {
     if (isDuplicate) {
       return {
         success: false,
-        error: `A registration with ID "${input.student_id_number}" or email "${input.email}" already exists for this event.`
+        error: `A registration with ID "${registrationInput.student_id_number}" or email "${registrationInput.email}" already exists for this event.`
       };
     }
 
-    const amount_inr = input.amount_inr || (input.participant_type === 'ybn_student' ? 399 : 499);
-    // Temporary pending code — real YUNI-2026-XXXX token assigned only after admin confirms payment
+    const amount_inr = registrationInput.amount_inr || (registrationInput.participant_type === 'ybn_student' ? 399 : 499);
+    const nowIso = new Date().toISOString();
+    // Cash registrations with verified PIN get immediate confirmation token; UPI stays pending manual statement check
     const tempCode = `PENDING-${Date.now().toString(36).toUpperCase().slice(-6)}`;
     const newRecord: RegistrationRecord = {
-      ...input,
+      ...registrationInput,
       amount_inr,
-      payment_method: 'upi',
+      payment_method: isCashPayment ? 'cash' : 'upi',
+      transaction_id: isCashPayment ? undefined : registrationInput.transaction_id,
+      payment_screenshot_url: isCashPayment ? undefined : registrationInput.payment_screenshot_url,
       id: "reg-" + Date.now().toString(36) + "-" + Math.random().toString(36).substring(2, 7),
-      registration_code: tempCode,
+      registration_code: isCashPayment ? generateRegistrationCode() : tempCode,
       event_name: event.name,
-      registration_status: "pending", // Pending manual verification by payment head
-      payment_timestamp: input.payment_timestamp || new Date().toISOString(),
-      created_at: new Date().toISOString()
+      registration_status: isCashPayment ? "confirmed" : "pending",
+      payment_timestamp: registrationInput.payment_timestamp || nowIso,
+      payment_verified_at: isCashPayment ? nowIso : undefined,
+      payment_verified_by: isCashPayment ? 'Cash Counter (PIN Verified)' : undefined,
+      created_at: nowIso
     };
 
 
@@ -562,9 +612,11 @@ class RegistrationStore {
           registration_status: newRecord.registration_status,
           amount_inr: newRecord.amount_inr,
           payment_method: newRecord.payment_method || 'upi',
-          transaction_id: newRecord.transaction_id || null,
-          payment_screenshot_url: newRecord.payment_screenshot_url || null,
+          transaction_id: newRecord.payment_method === 'cash' ? null : (newRecord.transaction_id || null),
+          payment_screenshot_url: newRecord.payment_method === 'cash' ? null : (newRecord.payment_screenshot_url || null),
           payment_timestamp: newRecord.payment_timestamp || null,
+          payment_verified_at: newRecord.payment_verified_at || null,
+          payment_verified_by: newRecord.payment_verified_by || null,
           selected_events_by_day: dayEvents,
           day_1_event_id: dayEvents.day_1?.id || null,
           day_2_event_id: dayEvents.day_2?.id || null,
@@ -1198,6 +1250,7 @@ class RegistrationStore {
       "Team Name",
       "Team Members",
       "Specific Details",
+      "Payment Mode",
       "UTR Number",
       "Payment Fee (INR)",
       "Payment Status",
@@ -1233,7 +1286,8 @@ class RegistrationStore {
         escapeCSV(r.team_name || 'N/A'),
         escapeCSV(r.team_details || 'N/A'),
         escapeCSV(specificDetails),
-        escapeCSV(r.transaction_id || 'N/A'),
+        escapeCSV(r.payment_method === 'cash' ? 'CASH' : 'ONLINE (UPI)'),
+        escapeCSV(r.payment_method === 'cash' ? 'CASH PAYMENT' : (r.transaction_id || 'N/A')),
         escapeCSV(r.amount_inr || (r.participant_type === 'ybn_student' ? 399 : 499)),
         escapeCSV(r.registration_status === 'confirmed' ? 'Verified' : 'Pending Verification'),
         escapeCSV(r.payment_verified_at || 'Pending'),

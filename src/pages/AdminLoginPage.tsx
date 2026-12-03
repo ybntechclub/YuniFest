@@ -28,18 +28,22 @@ export const AdminLoginPage: React.FC = () => {
       const envEmail = (
         import.meta.env.YUNIFEST_ADMIN_EMAIL || 
         import.meta.env.VITE_ADMIN_EMAIL || 
-        'organizer@ybn.edu.in'
+        ''
       ).trim().toLowerCase();
 
       const envPassword = (
         import.meta.env.YUNIFEST_ADMIN_PASSWORD || 
         import.meta.env.VITE_ADMIN_PASSWORD || 
-        'yunifest2026'
+        ''
       ).trim();
 
-      // Master organizer authentication (env or built-in festival credentials)
-      const isMasterAdmin = 
-        cleanEmail === envEmail && cleanPass === envPassword;
+      // Master organizer authentication strictly from configured env credentials
+      const isMasterAdmin = Boolean(
+        envEmail &&
+        envPassword &&
+        cleanEmail === envEmail &&
+        cleanPass === envPassword
+      );
 
       if (isMasterAdmin) {
         sessionStorage.setItem(

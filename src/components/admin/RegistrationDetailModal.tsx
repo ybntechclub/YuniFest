@@ -434,15 +434,28 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
 
             <div className="grid grid-cols-2 gap-2 sm:gap-3 bg-white p-3 rounded-xl border border-slate-300">
               <div>
-                <span className="text-slate-400 block text-[10px]">FEE AMOUNT:</span>
-                <span className="font-headline font-black text-slate-950 text-sm sm:text-base">
-                  ₹{registration.amount_inr || (registration.participant_type === 'ybn_student' ? 399 : 499)}
-                </span>
+                <span className="text-slate-400 block text-[10px]">FEE AMOUNT &amp; MODE:</span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-headline font-black text-slate-950 text-sm sm:text-base">
+                    ₹{registration.amount_inr || (registration.participant_type === 'ybn_student' ? 399 : 499)}
+                  </span>
+                  <span className={`px-2 py-0.5 rounded font-mono text-[9px] font-black uppercase border ${
+                    registration.payment_method === 'cash'
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-400'
+                      : 'bg-blue-50 text-[#2B59FF] border-blue-200'
+                  }`}>
+                    {registration.payment_method === 'cash' ? 'CASH' : 'ONLINE UPI'}
+                  </span>
+                </div>
               </div>
               <div>
-                <span className="text-slate-400 block text-[10px]">TRANSACTION / UTR ID:</span>
+                <span className="text-slate-400 block text-[10px]">
+                  {registration.payment_method === 'cash' ? 'PAYMENT REFERENCE:' : 'TRANSACTION / UTR ID:'}
+                </span>
                 <span className="font-bold text-slate-950 select-all text-xs break-all">
-                  {registration.transaction_id || "Not submitted"}
+                  {registration.payment_method === 'cash'
+                    ? (registration.payment_verified_by || 'Cash Counter (PIN Verified)')
+                    : (registration.transaction_id || "Not submitted")}
                 </span>
               </div>
               <div className="col-span-2">
@@ -563,7 +576,7 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
                   disabled={isUpdating}
                   onClick={async () => {
                     await handleStatusChange('confirmed');
-                    setVerifiedNotice(`Payment verified! Official entry badge confirmed for ${registration.email}.`);
+                    setVerifiedNotice(`Payment verified! Official pass confirmed & confirmation email scheduled in 30s for ${registration.email}.`);
                   }}
                   className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-headline font-bold text-xs uppercase tracking-wider transition-colors shadow-sm flex items-center justify-center gap-2"
                 >

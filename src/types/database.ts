@@ -75,7 +75,7 @@ export interface RegistrationRecord {
   consent: boolean;
   registration_status: RegistrationStatus;
   amount_inr?: number; // 399 for ybn_student, 499 for outside_student
-  payment_method?: 'upi';
+  payment_method?: 'upi' | 'cash';
   transaction_id?: string; // UTR or Txn ID entered by user
   payment_screenshot_url?: string; // Data URL or storage URL
   payment_timestamp?: string; // ISO date-time of when user submitted payment

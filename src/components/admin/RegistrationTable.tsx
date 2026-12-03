@@ -29,6 +29,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
   const [eventFilter, setEventFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'upi'>('all');
 
   // Filtered registrations
   const filteredRegistrations = useMemo(() => {
@@ -41,7 +42,8 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
         r.registration_code.toLowerCase().includes(q) ||
         r.email.toLowerCase().includes(q) ||
         r.institution_name.toLowerCase().includes(q) ||
-        r.student_id_number.toLowerCase().includes(q);
+        r.student_id_number.toLowerCase().includes(q) ||
+        (r.transaction_id || '').toLowerCase().includes(q);
 
       // Event
       const matchEvent = eventFilter === 'all' || r.event_id === eventFilter;
@@ -52,18 +54,29 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
       // Status
       const matchStatus = statusFilter === 'all' || r.registration_status === statusFilter;
 
-      return matchSearch && matchEvent && matchType && matchStatus;
+      // Payment Mode (Cash vs Online UPI)
+      const regPaymentMethod = (r.payment_method || 'upi').toLowerCase();
+      const matchPayment = paymentFilter === 'all' || regPaymentMethod === paymentFilter;
+
+      return matchSearch && matchEvent && matchType && matchStatus && matchPayment;
     });
-  }, [registrations, searchQuery, eventFilter, typeFilter, statusFilter]);
+  }, [registrations, searchQuery, eventFilter, typeFilter, statusFilter, paymentFilter]);
 
-  const isFiltered = statusFilter !== 'all' || eventFilter !== 'all' || typeFilter !== 'all' || searchQuery.trim() !== '';
+  const isFiltered =
+    statusFilter !== 'all' ||
+    eventFilter !== 'all' ||
+    typeFilter !== 'all' ||
+    paymentFilter !== 'all' ||
+    searchQuery.trim() !== '';
 
-  // Export CSV Handler (Exports filtered view or all records with full UTR details)
+  // Export CSV Handler (Exports filtered view or all records with full UTR/Cash details)
   const handleExportCSV = (exportAll = false) => {
     const dataToExport = exportAll ? registrations : filteredRegistrations;
     let label = 'all';
     if (!exportAll && isFiltered) {
-      if (statusFilter !== 'all') {
+      if (paymentFilter !== 'all') {
+        label = paymentFilter === 'cash' ? 'cash-payments' : 'online-upi';
+      } else if (statusFilter !== 'all') {
         label = statusFilter;
       } else if (eventFilter !== 'all') {
         const ev = events.find(e => e.id === eventFilter);
@@ -151,6 +164,22 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
           <option value="rejected">Rejected</option>
         </select>
 
+        {/* Payment Mode Filter (Online UPI vs Cash Payment) */}
+        <select
+          value={paymentFilter}
+          onChange={(e) => setPaymentFilter(e.target.value as 'all' | 'cash' | 'upi')}
+          aria-label="Filter by payment mode"
+          className={`px-2.5 py-2 rounded-xl border text-xs font-bold focus:outline-none shrink-0 ${
+            paymentFilter === 'cash'
+              ? 'bg-emerald-50 border-emerald-500 text-emerald-900'
+              : 'bg-white border-slate-300 text-slate-800'
+          }`}
+        >
+          <option value="all">All Payments</option>
+          <option value="cash">Cash Payment</option>
+          <option value="upi">Online (UPI)</option>
+        </select>
+
         {/* Purge Local Cache Button */}
         <button
           type="button"
@@ -213,7 +242,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
               <th className="py-3 px-4">Participant</th>
               <th className="py-3 px-4">Event</th>
               <th className="py-3 px-4">Type</th>
-              <th className="py-3 px-4">Fee &amp; UTR</th>
+              <th className="py-3 px-4">Fee &amp; Payment</th>
               <th className="py-3 px-4">Status</th>
               <th className="py-3 px-4 text-right">Actions</th>
             </tr>
@@ -271,13 +300,29 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
                       )}
                     </td>
 
-                    {/* Fee & UTR */}
+                    {/* Fee & Payment */}
                     <td className="py-3.5 px-4 whitespace-nowrap">
-                      <div className="font-mono font-bold text-slate-950">
-                        ₹{reg.amount_inr || (reg.participant_type === 'ybn_student' ? 399 : 499)}
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-bold text-slate-950">
+                          ₹{reg.amount_inr || (reg.participant_type === 'ybn_student' ? 399 : 499)}
+                        </span>
+                        {reg.payment_method === 'cash' ? (
+                          <span className="font-mono text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-400">
+                            CASH
+                          </span>
+                        ) : (
+                          <span className="font-mono text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-300">
+                            UPI
+                          </span>
+                        )}
                       </div>
-                      <div className="font-mono text-[10px] text-slate-500 truncate max-w-[120px]" title={reg.transaction_id || 'Pending UTR'}>
-                        {reg.transaction_id ? `UTR: ${reg.transaction_id}` : 'Pending UTR'}
+                      <div
+                        className="font-mono text-[10px] text-slate-500 truncate max-w-[140px]"
+                        title={reg.payment_method === 'cash' ? 'Cash Counter (PIN Verified)' : (reg.transaction_id || 'Pending UTR')}
+                      >
+                        {reg.payment_method === 'cash'
+                          ? (reg.payment_verified_by || 'Cash Counter Paid')
+                          : (reg.transaction_id ? `UTR: ${reg.transaction_id}` : 'Pending UTR')}
                       </div>
                       <div className="font-mono text-[9px] text-slate-400">
                         {reg.payment_timestamp ? new Date(reg.payment_timestamp).toLocaleDateString('en-IN') : new Date(reg.created_at).toLocaleDateString('en-IN')}

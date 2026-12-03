@@ -13,19 +13,54 @@ const DRIVE_SCRIPT_URL =
   import.meta.env.YUNIFEST_GOOGLE_DRIVE_SCRIPT_URL || 
   'https://script.google.com/macros/s/AKfycbx5Gs2lLreeJskwf3-1cnQcFuEQC2jc2-mWLny_ror6zhONpS1IjXNogtl2d6m8PDMfOQ/exec';
 
+export const EMAIL_DISPATCH_DELAY_MS = 30_000;
+
 export interface EmailDispatchResult {
   success: boolean;
+  scheduled?: boolean;
+  scheduledAt?: number;
+  delaySeconds?: number;
   message?: string;
   error?: string;
 }
 
+export interface QueuedEmailItem {
+  id: string;
+  email: string;
+  fullName: string;
+  registrationCode: string;
+  scheduledAt: number;
+  status: 'queued' | 'sending' | 'sent' | 'failed';
+  message?: string;
+}
+
+let emailQueue: QueuedEmailItem[] = [];
+let nextAvailableDispatchAt = 0;
+const queueListeners = new Set<(items: QueuedEmailItem[]) => void>();
+
+function notifyEmailQueueListeners() {
+  const snapshot = [...emailQueue];
+  queueListeners.forEach((listener) => listener(snapshot));
+}
+
+export function getEmailQueueSnapshot(): QueuedEmailItem[] {
+  return [...emailQueue];
+}
+
+export function subscribeEmailQueue(
+  listener: (items: QueuedEmailItem[]) => void
+): () => void {
+  queueListeners.add(listener);
+  listener(getEmailQueueSnapshot());
+  return () => {
+    queueListeners.delete(listener);
+  };
+}
+
 /**
- * Sends official registration confirmation email via Google Apps Script (GmailApp)
- * ONLY AFTER transaction is verified and approved by festival administrator.
- * Includes the verified registration token (e.g. YUNI-2026-XXXX) and full 3-day
- * festival itinerary lineup with clean character encoding (zero question marks).
+ * Immediately posts the confirmation email payload to Google Apps Script (GmailApp).
  */
-export async function sendRegistrationConfirmationEmail(
+async function dispatchEmailNow(
   record: RegistrationRecord
 ): Promise<EmailDispatchResult> {
   if (!record.email) {
@@ -74,7 +109,7 @@ export async function sendRegistrationConfirmationEmail(
     studentIdNumber: record.student_id_number || '',
     institutionName: record.institution_name || 'YBN University, Ranchi',
     participationCategory: record.participation_category || 'Individual',
-    transactionId: record.transaction_id || '',
+    transactionId: record.payment_method === 'cash' ? 'CASH PAYMENT (VERIFIED)' : (record.transaction_id || ''),
     amountInr: record.amount_inr || (record.participant_type === 'ybn_student' ? 399 : 499),
     whatsAppChannelUrl: DEFAULT_WHATSAPP_CHANNEL_URL,
     day1Event,
@@ -96,7 +131,7 @@ export async function sendRegistrationConfirmationEmail(
     studentIdNumber: record.student_id_number || '',
     institutionName: record.institution_name || 'YBN University, Ranchi',
     participationCategory: record.participation_category || 'Individual',
-    transactionId: record.transaction_id || '',
+    transactionId: record.payment_method === 'cash' ? 'CASH PAYMENT (VERIFIED)' : (record.transaction_id || ''),
     amountInr: record.amount_inr || (record.participant_type === 'ybn_student' ? 399 : 499),
     whatsAppChannelUrl: DEFAULT_WHATSAPP_CHANNEL_URL,
     subject,
@@ -129,6 +164,105 @@ export async function sendRegistrationConfirmationEmail(
   return { 
     success: true, 
     message: `Email confirmation prepared for ${record.email}` 
+  };
+}
+
+/**
+ * Schedules official registration confirmation email with a minimum 30-second
+ * delay and 30-second spacing between consecutive confirmed participants to
+ * prevent Gmail rate-limiting / mail blocking.
+ */
+export async function sendRegistrationConfirmationEmail(
+  record: RegistrationRecord,
+  options?: { immediate?: boolean }
+): Promise<EmailDispatchResult> {
+  if (!record.email) {
+    return { success: false, error: 'Recipient email is missing' };
+  }
+
+  if (!DRIVE_SCRIPT_URL) {
+    return { success: false, error: 'Google Apps Script URL is not configured' };
+  }
+
+  if (options?.immediate) {
+    return await dispatchEmailNow(record);
+  }
+
+  const cleanEmail = record.email.trim().toLowerCase();
+  const code = (record.registration_code || '').trim();
+
+  // Prevent duplicate queued sends if the same participant was already scheduled
+  const existing = emailQueue.find(
+    (item) =>
+      item.email.toLowerCase() === cleanEmail &&
+      item.registrationCode === code &&
+      (item.status === 'queued' || item.status === 'sending')
+  );
+  if (existing) {
+    const remainingSec = Math.max(1, Math.ceil((existing.scheduledAt - Date.now()) / 1000));
+    return {
+      success: true,
+      scheduled: true,
+      scheduledAt: existing.scheduledAt,
+      delaySeconds: remainingSec,
+      message: `Confirmation email already queued for ${record.email} (sending in ${remainingSec}s).`,
+    };
+  }
+
+  const now = Date.now();
+  const targetTime = Math.max(
+    now + EMAIL_DISPATCH_DELAY_MS,
+    nextAvailableDispatchAt + EMAIL_DISPATCH_DELAY_MS
+  );
+  nextAvailableDispatchAt = targetTime;
+
+  const delayMs = Math.max(0, targetTime - now);
+  const delaySeconds = Math.max(1, Math.ceil(delayMs / 1000));
+  const itemId = `mail-${now}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const queueItem: QueuedEmailItem = {
+    id: itemId,
+    email: record.email.trim(),
+    fullName: record.full_name || 'Participant',
+    registrationCode: code,
+    scheduledAt: targetTime,
+    status: 'queued',
+  };
+
+  emailQueue = [...emailQueue, queueItem];
+  notifyEmailQueueListeners();
+
+  setTimeout(async () => {
+    emailQueue = emailQueue.map((item) =>
+      item.id === itemId ? { ...item, status: 'sending' } : item
+    );
+    notifyEmailQueueListeners();
+
+    const result = await dispatchEmailNow(record);
+    emailQueue = emailQueue.map((item) =>
+      item.id === itemId
+        ? {
+            ...item,
+            status: result.success ? 'sent' : 'failed',
+            message: result.message || result.error,
+          }
+        : item
+    );
+    notifyEmailQueueListeners();
+
+    // Auto-clear completed items after 15 seconds to keep UI tidy
+    setTimeout(() => {
+      emailQueue = emailQueue.filter((item) => item.id !== itemId || item.status === 'failed');
+      notifyEmailQueueListeners();
+    }, 15_000);
+  }, delayMs);
+
+  return {
+    success: true,
+    scheduled: true,
+    scheduledAt: targetTime,
+    delaySeconds,
+    message: `Confirmation email scheduled for ${record.email} in ${delaySeconds}s (anti-block delay).`,
   };
 }
 
