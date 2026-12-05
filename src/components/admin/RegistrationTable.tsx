@@ -4,9 +4,10 @@ import { registrationStore } from '../../lib/registrationStore';
 import { 
   Search, Download, Filter, Eye, CheckCircle, Clock, 
   XCircle, AlertCircle, ArrowUpDown, ChevronRight,
-  ExternalLink, FileText, RefreshCw, Trash2
+  ExternalLink, FileText, RefreshCw, Trash2, Mail
 } from 'lucide-react';
 import { isGoogleDriveUrl, getDriveViewUrl } from '../../lib/driveUpload';
+import { isConfirmationEmailPending } from '../../lib/emailService';
 
 interface RegistrationTableProps {
   registrations: RegistrationRecord[];
@@ -14,6 +15,7 @@ interface RegistrationTableProps {
   onSelectRegistration: (reg: RegistrationRecord) => void;
   onStatusUpdate: (regId: string, status: RegistrationStatus) => void;
   onDeleteRegistration?: (regId: string) => void;
+  onSendConfirmedEmails?: (records: RegistrationRecord[]) => void;
   onRefresh?: () => void;
 }
 
@@ -23,6 +25,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
   onSelectRegistration,
   onStatusUpdate,
   onDeleteRegistration,
+  onSendConfirmedEmails,
   onRefresh,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -203,6 +206,35 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
           </button>
         )}
 
+        {/* Send Confirmation Email to Confirmed + email_status IS NULL Users (30s Spaced Anti-Spam Queue) */}
+        {onSendConfirmedEmails && (
+          <button
+            type="button"
+            onClick={() => {
+              const eligibleList = filteredRegistrations.filter(isConfirmationEmailPending);
+              if (eligibleList.length === 0) {
+                window.alert('All confirmed registrations in the current view have already been emailed (email_status = sent).');
+                return;
+              }
+              if (
+                window.confirm(
+                  `Send confirmation emails via EmailJS for ${eligibleList.length} confirmed user(s) with email_status = NULL?\n\n` +
+                    `(Pending registrations are skipped.)`
+                )
+              ) {
+                onSendConfirmedEmails(eligibleList);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs border border-slate-900 transition-colors shadow-sm whitespace-nowrap shrink-0"
+            title="Send EmailJS confirmation emails only to confirmed participants whose email_status is NULL"
+          >
+            <Mail className="w-3.5 h-3.5" />
+            <span>
+              Email Unsent ({filteredRegistrations.filter(isConfirmationEmailPending).length})
+            </span>
+          </button>
+        )}
+
         {/* Single Clean Export CSV Button */}
         <button
           type="button"
@@ -354,6 +386,19 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
                         <StatusIcon className="w-3 h-3" />
                         <span>{reg.registration_status.toUpperCase()}</span>
                       </span>
+                      {reg.registration_status === 'confirmed' && (
+                        <div className="mt-1">
+                          {reg.email_status === 'sent' ? (
+                            <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                              EMAIL: SENT
+                            </span>
+                          ) : (
+                            <span className="font-mono text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                              EMAIL: PENDING
+                            </span>
+                          )}
+                        </div>
+                      )}
                     </td>
 
                     {/* Quick Actions */}

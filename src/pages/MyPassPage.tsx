@@ -115,7 +115,7 @@ export const MyPassPage: React.FC = () => {
     updated_at: new Date().toISOString(),
   };
 
-  // Encode the exact registration pass ID so downloaded ID card QR matches the confirmation email QR
+  // Encode the exact registration pass ID (unchanged format)
   const qrData = (displayRecord.registration_code || 'YUNI-2026-VIP').trim();
 
   // Cross-browser rounded rectangle helper for HTML5 Canvas

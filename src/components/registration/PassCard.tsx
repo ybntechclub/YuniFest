@@ -15,7 +15,7 @@ export const PassCard: React.FC<PassCardProps> = ({ registration }) => {
     window.print();
   };
 
-  // Encode the exact registration pass ID so PassCard QR matches the confirmation email QR
+  // Encode the exact registration pass ID (unchanged format)
   const qrData = (registration.registration_code || '').trim();
 
   const selectedEventsByDay = registration.event_specific_data?.selectedEventsByDay;

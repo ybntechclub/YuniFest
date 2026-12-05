@@ -798,6 +798,49 @@ class RegistrationStore {
     return true;
   }
 
+  // Persist email delivery status ('sent' / 'failed') locally and in Supabase
+  async updateEmailStatus(
+    regIdOrCode: string,
+    emailStatus: 'sent' | 'failed',
+    sentAt: string = new Date().toISOString()
+  ): Promise<boolean> {
+    const key = (regIdOrCode || '').trim();
+    if (!key) return false;
+
+    const reg = this.registrations.find(
+      (r) => r.id === key || r.registration_code === key
+    );
+    if (reg) {
+      reg.email_status = emailStatus;
+      reg.email_sent_at = sentAt;
+      reg.updated_at = sentAt;
+      this.saveRegistrations();
+    }
+
+    if (isSupabaseConfigured) {
+      try {
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key);
+        const query = supabase
+          .from('registrations')
+          .update({
+            email_status: emailStatus,
+            email_sent_at: sentAt,
+            updated_at: sentAt,
+          });
+        const { error } = isUuid
+          ? await query.eq('id', key)
+          : await query.eq('registration_code', key);
+        if (error) {
+          console.warn('Supabase update email_status note:', error.message);
+        }
+      } catch (err) {
+        console.warn('Supabase update email_status skipped:', err);
+      }
+    }
+
+    return true;
+  }
+
 
   // Manual payment verification with email confirmation simulation
   async verifyPayment(regId: string, verifiedBy: string = "Payment Head"): Promise<{ success: boolean; data?: RegistrationRecord; error?: string }> {
@@ -973,13 +1016,17 @@ class RegistrationStore {
     return local || null;
   }
 
-  // Configured Gate / Technical Verification Scanner PIN
+  // Configured Gate / Technical Verification Scanner PIN strictly from env
   private getConfiguredVerificationPin(): string {
     return (
       import.meta.env.YUNIFEST_VERIFICATION_PIN ||
       import.meta.env.VITE_VERIFICATION_PIN ||
-      '879779'
+      ''
     ).trim();
+  }
+
+  isVerificationPinConfigured(): boolean {
+    return this.getConfiguredVerificationPin().length > 0;
   }
 
   verifyVerificationPin(pin: string): boolean {
@@ -1675,6 +1722,8 @@ class RegistrationStore {
       "Payment Verified At",
       "Payment Verified By",
       "Registration Status",
+      "Email Status",
+      "Email Sent At",
       "Registration Time"
     ];
 
@@ -1711,6 +1760,8 @@ class RegistrationStore {
         escapeCSV(r.payment_verified_at || 'Pending'),
         escapeCSV(r.payment_verified_by || 'N/A'),
         escapeCSV(r.registration_status),
+        escapeCSV(r.email_status || 'NULL (Not Sent)'),
+        escapeCSV(r.email_sent_at || 'N/A'),
         escapeCSV(r.created_at)
       ].join(',');
     });

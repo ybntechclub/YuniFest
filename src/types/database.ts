@@ -90,6 +90,8 @@ export interface RegistrationRecord {
   payment_timestamp?: string; // ISO date-time of when user submitted payment
   payment_verified_at?: string; // ISO date-time when verified by payment head
   payment_verified_by?: string; // Name/email of verifier
+  email_status?: string | null; // NULL when unsent, 'sent' once confirmation email succeeds
+  email_sent_at?: string | null;
   created_at: string;
   updated_at?: string;
 }

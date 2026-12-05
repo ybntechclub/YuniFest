@@ -585,7 +585,7 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
                   disabled={isUpdating}
                   onClick={async () => {
                     await handleStatusChange('confirmed');
-                    setVerifiedNotice(`Payment verified! Official pass confirmed & confirmation email scheduled in 30s for ${registration.email}.`);
+                    setVerifiedNotice(`Payment verified! Official pass confirmed & confirmation email sent to ${registration.email}.`);
                   }}
                   className="w-full py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-headline font-bold text-xs uppercase tracking-wider transition-colors shadow-sm flex items-center justify-center gap-2"
                 >
@@ -665,8 +665,8 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
                 {currentStatus !== 'confirmed'
                   ? 'Confirm Registration to Enable Email'
                   : isSendingMail
-                  ? 'Scheduling Confirmation Email...'
-                  : 'Send Official Confirmation Email (30s Queue)'}
+                  ? 'Sending Confirmation Email...'
+                  : 'Send Official Confirmation Email'}
               </span>
             </button>
             {emailSentNotice && (

@@ -63,6 +63,8 @@ CREATE TABLE IF NOT EXISTS public.registrations (
   payment_timestamp TIMESTAMPTZ,
   payment_verified_at TIMESTAMPTZ,
   payment_verified_by VARCHAR(255),
+  email_status VARCHAR(50) DEFAULT NULL,
+  email_sent_at TIMESTAMPTZ DEFAULT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW(),
   
@@ -74,6 +76,7 @@ CREATE TABLE IF NOT EXISTS public.registrations (
 CREATE INDEX IF NOT EXISTS idx_reg_event ON public.registrations(event_id);
 CREATE INDEX IF NOT EXISTS idx_reg_type ON public.registrations(participant_type);
 CREATE INDEX IF NOT EXISTS idx_reg_status ON public.registrations(registration_status);
+CREATE INDEX IF NOT EXISTS idx_reg_email_status ON public.registrations(registration_status, email_status);
 CREATE INDEX IF NOT EXISTS idx_reg_code ON public.registrations(registration_code);
 CREATE INDEX IF NOT EXISTS idx_reg_email ON public.registrations(email);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_registrations_transaction_id ON public.registrations (LOWER(TRIM(transaction_id))) WHERE transaction_id IS NOT NULL AND transaction_id != '';

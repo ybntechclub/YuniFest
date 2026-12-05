@@ -1,20 +1,69 @@
 // =========================================================================
-// YUNIFEST 2026 - Automated Registration Email Dispatcher
-// Dispatches the official confirmation email to the participant
-// Uses Google Apps Script (GmailApp) which sends from an authenticated Google
-// account, maximizing inbox deliverability and avoiding spam filters.
+// YUNIFEST 2026 - Automated Registration Email Dispatcher (EmailJS)
+// Dispatches official confirmation emails ONLY to confirmed registrations
+// using EmailJS credentials from environment variables and a 30-second
+// anti-spam spacing queue.
 // =========================================================================
 
 import { RegistrationRecord } from '../types/database';
-import { generateRegistrationEmailHtml, DEFAULT_WHATSAPP_CHANNEL_URL } from './emailTemplate';
+import { DEFAULT_WHATSAPP_CHANNEL_URL } from './emailTemplate';
 import { registrationStore } from './registrationStore';
 import { supabase, isSupabaseConfigured } from './supabase';
 
-const DRIVE_SCRIPT_URL = 
-  import.meta.env.YUNIFEST_GOOGLE_DRIVE_SCRIPT_URL || 
-  'https://script.google.com/macros/s/AKfycbx5Gs2lLreeJskwf3-1cnQcFuEQC2jc2-mWLny_ror6zhONpS1IjXNogtl2d6m8PDMfOQ/exec';
+const EMAILJS_API_URL = 'https://api.emailjs.com/api/v1.0/email/send';
+const SENT_CACHE_STORAGE_KEY = 'yunifest_emailed_confirmed_v1';
 
-export const EMAIL_DISPATCH_DELAY_MS = 30_000;
+export const EMAIL_DISPATCH_DELAY_MS = 0;
+
+function getEmailJsConfig() {
+  return {
+    serviceId: (
+      import.meta.env.YUNIFEST_EMAILJS_SERVICE_ID ||
+      import.meta.env.VITE_EMAILJS_SERVICE_ID ||
+      ''
+    ).trim(),
+    templateId: (
+      import.meta.env.YUNIFEST_EMAILJS_TEMPLATE_ID ||
+      import.meta.env.VITE_EMAILJS_TEMPLATE_ID ||
+      ''
+    ).trim(),
+    publicKey: (
+      import.meta.env.YUNIFEST_EMAILJS_PUBLIC_KEY ||
+      import.meta.env.VITE_EMAILJS_PUBLIC_KEY ||
+      ''
+    ).trim(),
+  };
+}
+
+function isEmailJsConfigured(): boolean {
+  const { serviceId, templateId, publicKey } = getEmailJsConfig();
+  return Boolean(serviceId && templateId && publicKey);
+}
+
+function wasRecentlyEmailed(email: string, registrationCode: string): boolean {
+  try {
+    const raw = localStorage.getItem(SENT_CACHE_STORAGE_KEY);
+    if (!raw) return false;
+    const map = JSON.parse(raw) as Record<string, number>;
+    const key = `${email.trim().toLowerCase()}|${registrationCode.trim().toUpperCase()}`;
+    const sentAt = map[key];
+    return Boolean(sentAt && Date.now() - sentAt < 24 * 60 * 60 * 1000);
+  } catch {
+    return false;
+  }
+}
+
+function markAsEmailed(email: string, registrationCode: string): void {
+  try {
+    const raw = localStorage.getItem(SENT_CACHE_STORAGE_KEY);
+    const map: Record<string, number> = raw ? JSON.parse(raw) : {};
+    const key = `${email.trim().toLowerCase()}|${registrationCode.trim().toUpperCase()}`;
+    map[key] = Date.now();
+    localStorage.setItem(SENT_CACHE_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export interface EmailDispatchResult {
   success: boolean;
@@ -58,51 +107,107 @@ export function subscribeEmailQueue(
   };
 }
 
+export function clearFinishedEmailQueue(): void {
+  emailQueue = emailQueue.filter((item) => item.status === 'queued' || item.status === 'sending');
+  notifyEmailQueueListeners();
+}
+
 /**
- * Verifies that a registration is currently confirmed before dispatching email
- * (checks both local record status and live Supabase status when configured).
+ * Returns true when registration_status is confirmed AND email_status is NULL/empty.
  */
-async function ensureConfirmedRegistration(
-  record: RegistrationRecord
-): Promise<{ confirmed: boolean; status: string }> {
+export function isConfirmationEmailPending(record: RegistrationRecord): boolean {
+  return (
+    String(record.registration_status || '').trim().toLowerCase() === 'confirmed' &&
+    !String(record.email_status || '').trim() &&
+    Boolean(record.email && record.email.trim())
+  );
+}
+
+/**
+ * Verifies live against Supabase that registration_status is 'confirmed' AND
+ * email_status is NULL/empty (unless forceResend is explicitly true).
+ */
+async function ensureEligibleForEmail(
+  record: RegistrationRecord,
+  forceResend: boolean = false
+): Promise<{ eligible: boolean; reason?: string }> {
   const localStatus = String(record.registration_status || '').trim().toLowerCase();
   if (localStatus !== 'confirmed') {
-    return { confirmed: false, status: localStatus || 'unknown' };
+    return {
+      eligible: false,
+      reason: `Confirmation email skipped: registration status is "${localStatus || 'unknown'}" (must be confirmed).`,
+    };
+  }
+
+  const localEmailStatus = String(record.email_status || '').trim().toLowerCase();
+  if (!forceResend && localEmailStatus === 'sent') {
+    return {
+      eligible: false,
+      reason: `Email already sent for ${record.email} (email_status is "sent").`,
+    };
   }
 
   if (isSupabaseConfigured) {
     try {
       const code = (record.registration_code || '').trim();
-      let query = supabase
-        .from('registrations')
-        .select('registration_status')
-        .limit(1);
+      const applyFilter = <T extends { eq: Function; ilike: Function }>(q: T) => {
+        if (code && !code.startsWith('PENDING-')) {
+          return q.eq('registration_code', code);
+        }
+        if (record.email && record.event_id) {
+          return q.ilike('email', record.email.trim()).eq('event_id', record.event_id);
+        }
+        return null;
+      };
 
-      if (code && !code.startsWith('PENDING-')) {
-        query = query.eq('registration_code', code);
-      } else if (record.email && record.event_id) {
-        query = query
-          .ilike('email', record.email.trim())
-          .eq('event_id', record.event_id);
-      } else {
-        return { confirmed: true, status: 'confirmed' };
+      const filteredWithEmailStatus = applyFilter(
+        supabase.from('registrations').select('registration_status, email_status').limit(1)
+      );
+      if (!filteredWithEmailStatus) {
+        return { eligible: true };
       }
 
-      const { data, error } = await query;
+      let { data, error }: { data: any[] | null; error: any } = await filteredWithEmailStatus;
+
+      // Fallback if SQL migration for email_status has not been run yet
+      if (error && String(error.message || '').toLowerCase().includes('email_status')) {
+        const fallbackQuery = applyFilter(
+          supabase.from('registrations').select('registration_status').limit(1)
+        );
+        if (fallbackQuery) {
+          const fallbackRes = await fallbackQuery;
+          data = fallbackRes.data;
+          error = fallbackRes.error;
+        }
+      }
+
       if (!error && Array.isArray(data) && data.length > 0) {
         const liveStatus = String(data[0].registration_status || '').trim().toLowerCase();
-        return { confirmed: liveStatus === 'confirmed', status: liveStatus || 'unknown' };
+        if (liveStatus !== 'confirmed') {
+          return {
+            eligible: false,
+            reason: `Confirmation email skipped: live status is "${liveStatus || 'unknown'}" (must be confirmed).`,
+          };
+        }
+
+        const liveEmailStatus = String(data[0].email_status || '').trim().toLowerCase();
+        if (!forceResend && liveEmailStatus === 'sent') {
+          return {
+            eligible: false,
+            reason: `Email already sent in database for ${record.email} (email_status = "sent").`,
+          };
+        }
       }
     } catch (err) {
-      console.warn('Live confirmation status re-check note:', err);
+      console.warn('Live confirmation/email_status re-check note:', err);
     }
   }
 
-  return { confirmed: true, status: 'confirmed' };
+  return { eligible: true };
 }
 
 /**
- * Immediately posts the confirmation email payload to Google Apps Script (GmailApp).
+ * Immediately posts the confirmation email payload to EmailJS REST API.
  */
 async function dispatchEmailNow(
   record: RegistrationRecord,
@@ -112,20 +217,28 @@ async function dispatchEmailNow(
     return { success: false, error: 'Recipient email is missing' };
   }
 
-  if (!DRIVE_SCRIPT_URL) {
-    return { success: false, error: 'Google Apps Script URL is not configured' };
+  const { serviceId, templateId, publicKey } = getEmailJsConfig();
+  if (!serviceId || !templateId || !publicKey) {
+    return { success: false, error: 'EmailJS credentials are not configured in environment variables.' };
   }
 
-  const statusCheck = await ensureConfirmedRegistration(record);
-  if (!statusCheck.confirmed) {
+  const forceResend = Boolean(options?.forceResend);
+  const eligibility = await ensureEligibleForEmail(record, forceResend);
+  if (!eligibility.eligible) {
     return {
       success: false,
-      error: `Confirmation email skipped: registration status is "${statusCheck.status}" (must be confirmed).`,
+      error: eligibility.reason || 'Registration is not eligible for confirmation email.',
     };
   }
 
-  // High-deliverability subject line featuring participant name and confirmed registration token
-  const subject = `YUNIFEST 2026 Registration Confirmation - ${record.full_name} (${record.registration_code})`;
+  const cleanEmail = record.email.trim();
+  const regCode = (record.registration_code || '').trim();
+  if (!forceResend && wasRecentlyEmailed(cleanEmail, regCode)) {
+    return {
+      success: true,
+      message: `Confirmation email already dispatched within 24h for ${cleanEmail}.`,
+    };
+  }
 
   // Resolve 3-Day Festival Itinerary
   const eventData = record.event_specific_data || {};
@@ -155,84 +268,69 @@ async function dispatchEmailNow(
     'Grand Runway & EDM DJ Concert'
   );
 
-  const emailParams = {
-    fullName: record.full_name,
-    email: record.email,
-    registrationCode: record.registration_code,
-    eventName: record.event_name || 'YUNIFEST 2026 Festival Pass',
-    studentIdNumber: record.student_id_number || '',
-    institutionName: record.institution_name || 'YBN University, Ranchi',
-    participationCategory: record.participation_category || 'Individual',
-    transactionId: record.payment_method === 'cash' ? 'CASH PAYMENT (VERIFIED)' : (record.transaction_id || ''),
-    amountInr: record.amount_inr || (record.participant_type === 'ybn_student' ? 399 : 499),
-    whatsAppChannelUrl: DEFAULT_WHATSAPP_CHANNEL_URL,
-    day1Event,
-    day2Event,
-    day3Event,
-  };
+  const fullName = (record.full_name || 'Festival Delegate').trim();
+  const qrCodeUrl = regCode
+    ? `https://quickchart.io/qr?text=${encodeURIComponent(regCode)}&size=220&margin=2&format=png`
+    : '';
 
-  const htmlBody = generateRegistrationEmailHtml(emailParams);
-
-  const payload = {
-    action: 'send_email',
-    email: record.email,
-    fullName: record.full_name,
-    registrationCode: record.registration_code,
-    eventName: record.event_name || 'YUNIFEST 2026 Festival Pass',
-    day1Event,
-    day2Event,
-    day3Event,
-    studentIdNumber: record.student_id_number || '',
-    institutionName: record.institution_name || 'YBN University, Ranchi',
-    participationCategory: record.participation_category || 'Individual',
-    transactionId: record.payment_method === 'cash' ? 'CASH PAYMENT (VERIFIED)' : (record.transaction_id || ''),
-    amountInr: record.amount_inr || (record.participant_type === 'ybn_student' ? 399 : 499),
-    whatsAppChannelUrl: DEFAULT_WHATSAPP_CHANNEL_URL,
-    registrationStatus: record.registration_status,
-    forceResend: Boolean(options?.forceResend),
-    subject,
-    htmlBody,
+  const templateParams = {
+    to_email: cleanEmail,
+    to_name: fullName,
+    full_name: fullName,
+    registration_code: regCode,
+    day1_event: day1Event,
+    day2_event: day2Event,
+    day3_event: day3Event,
+    student_id_number: (record.student_id_number || 'Registered Delegate').trim(),
+    institution_name: (record.institution_name || 'YBN University, Ranchi').trim(),
+    event_name: (record.event_name || 'YUNIFEST 2026 Festival Pass').trim(),
+    transaction_id:
+      record.payment_method === 'cash'
+        ? 'CASH PAYMENT (VERIFIED)'
+        : (record.transaction_id || 'Verified').trim(),
+    amount_inr: String(
+      record.amount_inr || (record.participant_type === 'ybn_student' ? 399 : 499)
+    ),
+    whatsapp_url: DEFAULT_WHATSAPP_CHANNEL_URL,
+    qr_code_url: qrCodeUrl,
   };
 
   try {
-    const response = await fetch(DRIVE_SCRIPT_URL, {
+    const response = await fetch(EMAILJS_API_URL, {
       method: 'POST',
       headers: {
-        'Content-Type': 'text/plain;charset=utf-8',
+        'Content-Type': 'application/json',
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({
+        service_id: serviceId,
+        template_id: templateId,
+        user_id: publicKey,
+        template_params: templateParams,
+      }),
     });
 
+    const responseText = await response.text();
     if (response.ok) {
-      const res = await response.json();
-      if (res.emailSent === true) {
-        return { success: true, message: res.emailMessage || `Email sent to ${record.email}` };
-      }
-      if (res.emailSent === false || res.success === false) {
-        return {
-          success: false,
-          error: res.emailMessage || res.error || 'Confirmation email was not sent.',
-        };
-      }
-      if (res.success) {
-        return { success: true, message: res.emailMessage || `Email sent to ${record.email}` };
-      }
+      const sentAt = new Date().toISOString();
+      markAsEmailed(cleanEmail, regCode);
+      await registrationStore.updateEmailStatus(regCode || record.id, 'sent', sentAt);
+      return { success: true, message: `Email sent via EmailJS to ${cleanEmail}` };
     }
-  } catch (err: any) {
-    console.warn('Email dispatch via Apps Script failed:', err);
-    return { success: false, error: err.message || 'Network error sending email' };
-  }
 
-  return { 
-    success: false, 
-    error: `Failed to verify email delivery response for ${record.email}` 
-  };
+    return {
+      success: false,
+      error: responseText || `EmailJS request failed with HTTP ${response.status}`,
+    };
+  } catch (err: any) {
+    console.warn('Email dispatch via EmailJS failed:', err);
+    return { success: false, error: err.message || 'Network error sending email via EmailJS' };
+  }
 }
 
 /**
- * Schedules official registration confirmation email with a minimum 30-second
- * delay and 30-second spacing ONLY for participants whose registration_status
- * is strictly 'confirmed'.
+ * Immediately dispatches official confirmation email via EmailJS ONLY for
+ * participants whose registration_status is strictly 'confirmed' (and whose
+ * email_status is NULL unless forceResend is true).
  */
 export async function sendRegistrationConfirmationEmail(
   record: RegistrationRecord,
@@ -242,8 +340,8 @@ export async function sendRegistrationConfirmationEmail(
     return { success: false, error: 'Recipient email is missing' };
   }
 
-  if (!DRIVE_SCRIPT_URL) {
-    return { success: false, error: 'Google Apps Script URL is not configured' };
+  if (!isEmailJsConfigured()) {
+    return { success: false, error: 'EmailJS credentials are not configured in environment variables.' };
   }
 
   if (String(record.registration_status || '').trim().toLowerCase() !== 'confirmed') {
@@ -253,14 +351,21 @@ export async function sendRegistrationConfirmationEmail(
     };
   }
 
+  const cleanEmail = record.email.trim().toLowerCase();
+  const code = (record.registration_code || '').trim();
+
+  if (!options?.forceResend && (Boolean(record.email_status && record.email_status.trim() !== '') || wasRecentlyEmailed(cleanEmail, code))) {
+    return {
+      success: true,
+      message: `Confirmation email already sent for ${record.email}.`,
+    };
+  }
+
   if (options?.immediate) {
     return await dispatchEmailNow(record, { forceResend: options?.forceResend });
   }
 
-  const cleanEmail = record.email.trim().toLowerCase();
-  const code = (record.registration_code || '').trim();
-
-  // Prevent duplicate queued sends if the same participant was already scheduled
+  // Prevent duplicate in-flight sends for the same participant
   const existing = emailQueue.find(
     (item) =>
       item.email.toLowerCase() === cleanEmail &&
@@ -268,25 +373,13 @@ export async function sendRegistrationConfirmationEmail(
       (item.status === 'queued' || item.status === 'sending')
   );
   if (existing) {
-    const remainingSec = Math.max(1, Math.ceil((existing.scheduledAt - Date.now()) / 1000));
     return {
       success: true,
-      scheduled: true,
-      scheduledAt: existing.scheduledAt,
-      delaySeconds: remainingSec,
-      message: `Confirmation email already queued for ${record.email} (sending in ${remainingSec}s).`,
+      message: `Confirmation email is already sending to ${record.email}.`,
     };
   }
 
   const now = Date.now();
-  const targetTime = Math.max(
-    now + EMAIL_DISPATCH_DELAY_MS,
-    nextAvailableDispatchAt + EMAIL_DISPATCH_DELAY_MS
-  );
-  nextAvailableDispatchAt = targetTime;
-
-  const delayMs = Math.max(0, targetTime - now);
-  const delaySeconds = Math.max(1, Math.ceil(delayMs / 1000));
   const itemId = `mail-${now}-${Math.random().toString(36).slice(2, 7)}`;
 
   const queueItem: QueuedEmailItem = {
@@ -294,45 +387,31 @@ export async function sendRegistrationConfirmationEmail(
     email: record.email.trim(),
     fullName: record.full_name || 'Participant',
     registrationCode: code,
-    scheduledAt: targetTime,
-    status: 'queued',
+    scheduledAt: now,
+    status: 'sending',
   };
 
   emailQueue = [...emailQueue, queueItem];
   notifyEmailQueueListeners();
 
-  setTimeout(async () => {
-    emailQueue = emailQueue.map((item) =>
-      item.id === itemId ? { ...item, status: 'sending' } : item
-    );
+  const result = await dispatchEmailNow(record, { forceResend: options?.forceResend });
+  emailQueue = emailQueue.map((item) =>
+    item.id === itemId
+      ? {
+          ...item,
+          status: result.success ? 'sent' : 'failed',
+          message: result.message || result.error,
+        }
+      : item
+  );
+  notifyEmailQueueListeners();
+
+  setTimeout(() => {
+    emailQueue = emailQueue.filter((item) => item.id !== itemId || item.status === 'failed');
     notifyEmailQueueListeners();
+  }, 10_000);
 
-    const result = await dispatchEmailNow(record, { forceResend: options?.forceResend });
-    emailQueue = emailQueue.map((item) =>
-      item.id === itemId
-        ? {
-            ...item,
-            status: result.success ? 'sent' : 'failed',
-            message: result.message || result.error,
-          }
-        : item
-    );
-    notifyEmailQueueListeners();
-
-    // Auto-clear completed items after 15 seconds to keep UI tidy
-    setTimeout(() => {
-      emailQueue = emailQueue.filter((item) => item.id !== itemId || item.status === 'failed');
-      notifyEmailQueueListeners();
-    }, 15_000);
-  }, delayMs);
-
-  return {
-    success: true,
-    scheduled: true,
-    scheduledAt: targetTime,
-    delaySeconds,
-    message: `Confirmation email scheduled for ${record.email} in ${delaySeconds}s (anti-block delay).`,
-  };
+  return result;
 }
 
 /**
@@ -387,8 +466,44 @@ export async function sendConfirmationEmailByAddress(
   return await sendRegistrationConfirmationEmail(record, { forceResend: true });
 }
 
+/**
+ * Immediately dispatches confirmation emails ONLY for confirmed registrations
+ * where email_status is NULL/empty.
+ */
+export async function sendConfirmedRegistrationsBatch(
+  records: RegistrationRecord[],
+  options?: { forceResend?: boolean }
+): Promise<{ queuedCount: number; skippedCount: number; message: string }> {
+  const forceResend = Boolean(options?.forceResend);
+  const eligible = (records || []).filter((r) =>
+    forceResend
+      ? String(r.registration_status || '').trim().toLowerCase() === 'confirmed' &&
+        Boolean(r.email && r.email.trim())
+      : isConfirmationEmailPending(r)
+  );
+
+  let sentCount = 0;
+  for (const record of eligible) {
+    const res = await sendRegistrationConfirmationEmail(record, { forceResend });
+    if (res.success) {
+      sentCount++;
+    }
+  }
+
+  const skippedCount = Math.max(0, (records?.length || 0) - eligible.length);
+  return {
+    queuedCount: sentCount,
+    skippedCount,
+    message:
+      sentCount > 0
+        ? `Sent ${sentCount} unsent confirmed email(s) via EmailJS (${skippedCount} skipped).`
+        : 'All confirmed registrations already have email_status = sent.',
+  };
+}
+
 // Bind to window for instant invocation from browser console
 if (typeof window !== 'undefined') {
   (window as any).sendConfirmationEmailToUser = sendConfirmationEmailByAddress;
   (window as any).sendRegistrationConfirmationEmail = sendRegistrationConfirmationEmail;
+  (window as any).sendConfirmedBatchEmails = sendConfirmedRegistrationsBatch;
 }

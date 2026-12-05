@@ -6,7 +6,8 @@ export const GOOGLE_DRIVE_FOLDER_URL = `https://drive.google.com/drive/folders/$
 
 const DRIVE_SCRIPT_URL = 
   import.meta.env.YUNIFEST_GOOGLE_DRIVE_SCRIPT_URL || 
-  'https://script.google.com/macros/s/AKfycbx5Gs2lLreeJskwf3-1cnQcFuEQC2jc2-mWLny_ror6zhONpS1IjXNogtl2d6m8PDMfOQ/exec';
+  import.meta.env.VITE_GOOGLE_DRIVE_SCRIPT_URL || 
+  'https://script.google.com/macros/s/AKfycbyACLBhkoOnfsQdlOIujiPQmJlMg-USaYFieypSg8mDWGgEuFE-89pZybicWuKjbw/exec';
 
 export interface UploadReceiptParams {
   base64: string;

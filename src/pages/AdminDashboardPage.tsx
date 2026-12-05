@@ -11,7 +11,14 @@ import { LiveQRCodeModal } from '../components/admin/LiveQRCodeModal';
 import { TreasureHuntTeamsView } from '../components/admin/TreasureHuntTeamsView';
 import { GamingTeamsView } from '../components/admin/GamingTeamsView';
 import { FoodStallTeamsView } from '../components/admin/FoodStallTeamsView';
-import { sendRegistrationConfirmationEmail, subscribeEmailQueue, QueuedEmailItem } from '../lib/emailService';
+import { 
+  sendRegistrationConfirmationEmail, 
+  sendConfirmedRegistrationsBatch,
+  isConfirmationEmailPending,
+  clearFinishedEmailQueue,
+  subscribeEmailQueue, 
+  QueuedEmailItem 
+} from '../lib/emailService';
 import { Clock, CheckCircle, AlertCircle, Mail } from 'lucide-react';
 
 export const AdminDashboardPage: React.FC = () => {
@@ -37,6 +44,23 @@ export const AdminDashboardPage: React.FC = () => {
     const interval = window.setInterval(() => setNowTick(Date.now()), 1000);
     return () => window.clearInterval(interval);
   }, [emailQueue]);
+
+  // Refresh registration list automatically as queued confirmation emails finish sending
+  useEffect(() => {
+    const sentCodes = new Set(
+      emailQueue.filter((item) => item.status === 'sent').map((item) => item.registrationCode)
+    );
+    if (sentCodes.size === 0) return;
+    setRegistrations((prev) =>
+      prev.map((reg) =>
+        sentCodes.has(reg.registration_code) && reg.email_status !== 'sent'
+          ? { ...reg, email_status: 'sent' }
+          : reg
+      )
+    );
+  }, [emailQueue]);
+
+  const unsentConfirmedList = registrations.filter(isConfirmationEmailPending);
 
   // Auth Guard
   useEffect(() => {
@@ -124,11 +148,22 @@ export const AdminDashboardPage: React.FC = () => {
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2 font-bold text-[#CCFF00]">
                 <Mail className="w-4 h-4" />
-                <span>ANTI-BLOCK EMAIL QUEUE (30s SPACING ACTIVE)</span>
+                <span>EMAILJS CONFIRMATION STATUS</span>
               </div>
-              <span className="text-[11px] text-slate-300">
-                Keep this tab open until scheduled emails finish sending
-              </span>
+              <div className="flex items-center gap-3">
+                <span className="text-[11px] text-slate-300">
+                  Live delivery progress
+                </span>
+                {emailQueue.some((i) => i.status === 'sent' || i.status === 'failed') && (
+                  <button
+                    type="button"
+                    onClick={clearFinishedEmailQueue}
+                    className="px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold"
+                  >
+                    Clear Done
+                  </button>
+                )}
+              </div>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
               {emailQueue.map((item) => {
@@ -182,6 +217,29 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
         ) : (
           <>
+            {unsentConfirmedList.length > 0 && (
+              <div className="mb-6 p-4 rounded-2xl bg-[#FEF08A] border-[1.5px] border-slate-900 shadow-solid-pop flex flex-col sm:flex-row sm:items-center justify-between gap-3 font-mono text-xs text-slate-950">
+                <div>
+                  <span className="font-bold uppercase block">
+                    {unsentConfirmedList.length} Confirmed Registration{unsentConfirmedList.length > 1 ? 's' : ''} Pending Confirmation Email
+                  </span>
+                  <span className="text-[11px] text-slate-700">
+                    Matches records where <code>registration_status = confirmed</code> and <code>email_status IS NULL</code> (pending registrations are excluded).
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void sendConfirmedRegistrationsBatch(unsentConfirmedList);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs border border-slate-900 transition-colors shadow-sm shrink-0"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>Send All Unsent ({unsentConfirmedList.length})</span>
+                </button>
+              </div>
+            )}
+
             {activeTab === 'registrations' && (
               <div className="space-y-8 animate-fadeIn">
                 <StatsOverview registrations={registrations} events={events} />
@@ -191,6 +249,9 @@ export const AdminDashboardPage: React.FC = () => {
                   onSelectRegistration={(reg) => setSelectedReg(reg)}
                   onStatusUpdate={handleStatusUpdate}
                   onDeleteRegistration={handleDeleteRegistration}
+                  onSendConfirmedEmails={(records) => {
+                    void sendConfirmedRegistrationsBatch(records);
+                  }}
                   onRefresh={loadData}
                 />
               </div>

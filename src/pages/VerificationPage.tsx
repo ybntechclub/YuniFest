@@ -174,6 +174,10 @@ export const VerificationPage: React.FC = () => {
       setPinError('Please enter the Technical / Gate Verification PIN.');
       return;
     }
+    if (!registrationStore.isVerificationPinConfigured()) {
+      setPinError('Verification PIN is not configured in environment variables.');
+      return;
+    }
     if (!registrationStore.verifyVerificationPin(pinInput)) {
       setPinError('Invalid Verification PIN. Contact the Technical & Registration Head.');
       return;
