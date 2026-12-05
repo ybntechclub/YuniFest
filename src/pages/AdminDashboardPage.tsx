@@ -165,15 +165,20 @@ export const AdminDashboardPage: React.FC = () => {
                 )}
               </div>
             </div>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+              <span>Sent: <strong className="text-emerald-300">{emailQueue.filter((i) => i.status === 'sent').length}</strong></span>
+              <span>Pending/Sending: <strong className="text-amber-300">{emailQueue.filter((i) => i.status !== 'sent' && i.status !== 'failed').length}</strong></span>
+              <span>Failed: <strong className="text-red-300">{emailQueue.filter((i) => i.status === 'failed').length}</strong></span>
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
               {emailQueue.map((item) => {
                 const secsLeft = Math.max(0, Math.ceil((item.scheduledAt - nowTick) / 1000));
                 return (
                   <div
                     key={item.id}
-                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/10 border border-white/15"
+                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/10 border border-white/15"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="font-bold text-white truncate">{item.fullName}</div>
                       <div className="text-[10px] text-slate-300 truncate">{item.email}</div>
                     </div>
@@ -195,13 +200,18 @@ export const AdminDashboardPage: React.FC = () => {
                       </span>
                     )}
                     {item.status === 'failed' && (
-                      <span
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-400 text-slate-950 font-black text-[10px] shrink-0"
-                        title={item.message}
-                      >
-                        <AlertCircle className="w-3 h-3" />
-                        <span>Failed</span>
-                      </span>
+                      <>
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-400 text-slate-950 font-black text-[10px] shrink-0"
+                          title={item.message}
+                        >
+                          <AlertCircle className="w-3 h-3" />
+                          <span>Failed</span>
+                        </span>
+                        <div className="w-full text-[10px] text-red-200 bg-red-950/60 border border-red-400/30 rounded-lg px-2 py-1 break-words leading-snug">
+                          {item.message || 'EmailJS request failed'}
+                        </div>
+                      </>
                     )}
                   </div>
                 );

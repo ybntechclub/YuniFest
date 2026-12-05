@@ -295,35 +295,71 @@ async function dispatchEmailNow(
     qr_code_url: qrCodeUrl,
   };
 
-  try {
-    const response = await fetch(EMAILJS_API_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        service_id: serviceId,
-        template_id: templateId,
-        user_id: publicKey,
-        template_params: templateParams,
-      }),
-    });
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!emailRegex.test(cleanEmail)) {
+    return {
+      success: false,
+      error: `Invalid recipient email address: "${cleanEmail || '(empty)'}"`,
+    };
+  }
 
-    const responseText = await response.text();
-    if (response.ok) {
-      const sentAt = new Date().toISOString();
-      markAsEmailed(cleanEmail, regCode);
-      await registrationStore.updateEmailStatus(regCode || record.id, 'sent', sentAt);
-      return { success: true, message: `Email sent via EmailJS to ${cleanEmail}` };
+  const requestPayload = JSON.stringify({
+    service_id: serviceId,
+    template_id: templateId,
+    user_id: publicKey,
+    template_params: templateParams,
+  });
+
+  try {
+    let lastStatus = 0;
+    let lastResponseText = '';
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(EMAILJS_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: requestPayload,
+      });
+
+      const responseText = await response.text();
+      lastStatus = response.status;
+      lastResponseText = responseText;
+
+      if (response.ok) {
+        const sentAt = new Date().toISOString();
+        markAsEmailed(cleanEmail, regCode);
+        await registrationStore.updateEmailStatus(regCode || record.id, 'sent', sentAt);
+        return { success: true, message: `Email sent via EmailJS to ${cleanEmail}` };
+      }
+
+      if (response.status === 429 && attempt === 0) {
+        console.warn(`EmailJS rate-limited (HTTP 429) for ${cleanEmail}; retrying in 2.5s...`);
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        continue;
+      }
+
+      break;
     }
+
+    const errorDetail = lastResponseText
+      ? `HTTP ${lastStatus}: ${lastResponseText}`
+      : `EmailJS request failed with HTTP ${lastStatus}`;
+    console.error('EmailJS rejected request:', {
+      status: lastStatus,
+      response: lastResponseText,
+      email: cleanEmail,
+      regCode,
+    });
 
     return {
       success: false,
-      error: responseText || `EmailJS request failed with HTTP ${response.status}`,
+      error: errorDetail,
     };
   } catch (err: any) {
-    console.warn('Email dispatch via EmailJS failed:', err);
-    return { success: false, error: err.message || 'Network error sending email via EmailJS' };
+    console.error('Email dispatch via EmailJS failed:', err);
+    return { success: false, error: err?.message || 'Network error sending email via EmailJS' };
   }
 }
 
@@ -470,10 +506,22 @@ export async function sendConfirmationEmailByAddress(
  * Immediately dispatches confirmation emails ONLY for confirmed registrations
  * where email_status is NULL/empty.
  */
+const BATCH_SEND_SPACING_MS = 1300;
+let isBatchSending = false;
+const waitMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 export async function sendConfirmedRegistrationsBatch(
   records: RegistrationRecord[],
   options?: { forceResend?: boolean }
 ): Promise<{ queuedCount: number; skippedCount: number; message: string }> {
+  if (isBatchSending) {
+    return {
+      queuedCount: 0,
+      skippedCount: (records || []).length,
+      message: 'A batch email send is already in progress. Please wait for it to finish.',
+    };
+  }
+
   const forceResend = Boolean(options?.forceResend);
   const eligible = (records || []).filter((r) =>
     forceResend
@@ -483,11 +531,19 @@ export async function sendConfirmedRegistrationsBatch(
   );
 
   let sentCount = 0;
-  for (const record of eligible) {
-    const res = await sendRegistrationConfirmationEmail(record, { forceResend });
-    if (res.success) {
-      sentCount++;
+  isBatchSending = true;
+  try {
+    for (let i = 0; i < eligible.length; i++) {
+      if (i > 0) {
+        await waitMs(BATCH_SEND_SPACING_MS);
+      }
+      const res = await sendRegistrationConfirmationEmail(eligible[i], { forceResend });
+      if (res.success) {
+        sentCount++;
+      }
     }
+  } finally {
+    isBatchSending = false;
   }
 
   const skippedCount = Math.max(0, (records?.length || 0) - eligible.length);
