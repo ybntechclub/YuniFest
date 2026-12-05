@@ -137,6 +137,7 @@ async function dispatchEmailNow(
     record.event_name?.toLowerCase().includes('model') ? 'Model Representation' :
     record.event_name?.toLowerCase().includes('poster') ? 'Poster Making' :
     record.event_name?.toLowerCase().includes('sketch') ? 'Live Sketch Competition' :
+    (record.event_name?.toLowerCase().includes('quiz') || record.event_name?.toLowerCase().includes('buzzer')) ? 'Buzzer Round Quiz' :
     record.event_name || 'Technical & Innovation Day'
   );
 

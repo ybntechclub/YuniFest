@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { EventItem } from '../../types/database';
+import { registrationStore } from '../../lib/registrationStore';
 import { 
   Gamepad2, Cpu, Palette, Scissors, Utensils, Compass, Music, Mic2, 
   Video, Smile, Sparkles, Crown, Award, Radio, HelpCircle, FileImage,
@@ -36,7 +37,9 @@ const iconMap: Record<string, React.ElementType> = {
 
 export const EventCard: React.FC<EventCardProps> = ({ event, onOpenDetails, registeredCount = 0 }) => {
   const IconComponent = iconMap[event.icon_name] || Award;
-  const isFull = event.capacity !== null && registeredCount >= event.capacity;
+  const isFull = event.slug === 'quiz-competition' || event.slug === 'treasure-hunting'
+    ? !registrationStore.checkCapacityAvailable(event.id).available
+    : event.capacity !== null && registeredCount >= event.capacity;
 
   const matchedCoord = OFFICIAL_COORDINATORS.find(
     (c) =>
@@ -104,6 +107,8 @@ export const EventCard: React.FC<EventCardProps> = ({ event, onOpenDetails, regi
             <span className={`font-bold ${isFull ? 'text-red-600' : 'text-[#2B59FF]'}`}>
               {event.slug === 'treasure-hunting'
                 ? `${registeredCount} / 6 TEAMS (5 MEMBERS EACH)`
+                : event.slug === 'quiz-competition'
+                ? `${registeredCount} / 10 TEAMS (5 MEMBERS EACH)`
                 : event.slug === 'gaming-tournament'
                 ? `4 PLAYERS/SQUAD (VISITOR TEAM: ₹1,499)`
                 : event.slug === 'food-fest-flea-market'

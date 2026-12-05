@@ -118,11 +118,11 @@ export const OFFICIAL_COORDINATORS: CoordinatorPair[] = [
   {
     id: "quiz",
     divisionNumber: 11,
-    event: "Quiz Competition",
+    event: "Buzzer Round Quiz",
     studentCoordinator: "Kamil Hussain",
     studentPhone: "99341 21209",
     facultyCoordinator: "Dr. Subhashish Sinha",
-    roleNote: "General Intellect, Tech & Culture Buzzer Battles",
+    roleNote: "Topic: Current Affairs • 5 Members/Team • Max 10 Teams",
   },
   {
     id: "reel-competition",

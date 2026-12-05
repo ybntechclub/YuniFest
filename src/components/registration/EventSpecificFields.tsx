@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { EventItem } from '../../types/database';
-import { Gamepad2, Users, Music, Flame, Sparkles, Shirt, Palette, Shield, Compass, CheckCircle2, AlertCircle, Utensils } from 'lucide-react';
-import { registrationStore, TreasureTeamSlot, GamingTeamSlot, FoodStallSlot } from '../../lib/registrationStore';
+import { Gamepad2, Users, Music, Flame, Sparkles, Shirt, Palette, Shield, Compass, CheckCircle2, AlertCircle, Utensils, HelpCircle } from 'lucide-react';
+import { registrationStore, TreasureTeamSlot, GamingTeamSlot, FoodStallSlot, QuizTeamSlot } from '../../lib/registrationStore';
 
 interface EventSpecificFieldsProps {
   event: EventItem;
@@ -41,6 +41,9 @@ export const EventSpecificFields: React.FC<EventSpecificFieldsProps> = ({
   const [foodStallSlots, setFoodStallSlots] = useState<FoodStallSlot[]>(() =>
     registrationStore.getFoodStallTeams()
   );
+  const [quizSlots, setQuizSlots] = useState<QuizTeamSlot[]>(() =>
+    registrationStore.getQuizTeams()
+  );
 
   useEffect(() => {
     if (slug === 'treasure-hunting') {
@@ -54,6 +57,10 @@ export const EventSpecificFields: React.FC<EventSpecificFieldsProps> = ({
     } else if (slug === 'food-fest-flea-market') {
       registrationStore.getRegistrations().then(regs => {
         setFoodStallSlots(registrationStore.getFoodStallTeams(regs));
+      });
+    } else if (slug === 'quiz-competition') {
+      registrationStore.getRegistrations().then(regs => {
+        setQuizSlots(registrationStore.getQuizTeams(regs));
       });
     }
   }, [slug]);
@@ -1279,6 +1286,204 @@ export const EventSpecificFields: React.FC<EventSpecificFieldsProps> = ({
             className="w-full px-3.5 py-2.5 rounded-xl bg-white border-[1.5px] border-slate-900 focus:border-[#2B59FF] text-xs sm:text-sm text-slate-950 focus:outline-none resize-none font-mono"
           />
           {errors.teamDetails && <p className="text-xs text-red-600 mt-1">{errors.teamDetails}</p>}
+        </div>
+      </div>
+    );
+  }
+
+  // 8. BUZZER ROUND QUIZ (10 Teams Cap • 5 Members Each • Topic: Current Affairs)
+  if (slug === 'quiz-competition') {
+    const occupiedCount = quizSlots.filter(s => s.teamName !== null).length;
+    const quizTeamVal = eventSpecificData.quizTeamName !== undefined ? eventSpecificData.quizTeamName : '';
+    const currentNorm = quizTeamVal.trim().toLowerCase();
+    const matchedSlot = currentNorm ? quizSlots.find(s => s.teamName?.toLowerCase() === currentNorm) : undefined;
+    const isJoiningExisting = Boolean(matchedSlot);
+    const isNewTeamBlocked = !isJoiningExisting && occupiedCount >= 10 && quizTeamVal.trim() !== '';
+
+    const setQuizTeam = (nameVal: string) => {
+      setEventSpecificData(prev => ({ ...prev, quizTeamName: nameVal }));
+    };
+
+    return (
+      <div className="p-6 rounded-2xl bg-[#FEF08A]/50 border-[1.5px] border-slate-900 space-y-5">
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-slate-950 text-xs font-black uppercase tracking-wider">
+            <HelpCircle className="w-4 h-4 text-[#2B59FF]" />
+            <span>Buzzer Round Quiz — 10 Team Rosters (5 Members Each)</span>
+          </div>
+          <span className="font-mono text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-white border border-slate-900 text-slate-950">
+            {occupiedCount} / 10 TEAMS FORMED
+          </span>
+        </div>
+
+        {/* Key Competition Highlights */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono">
+          <div className="p-3 rounded-xl bg-white border border-slate-300">
+            <span className="text-slate-500 block text-[10px] font-bold uppercase">Quiz Topic:</span>
+            <strong className="text-[#2B59FF] text-xs sm:text-sm">Current Affairs</strong>
+          </div>
+          <div className="p-3 rounded-xl bg-white border border-slate-300">
+            <span className="text-slate-500 block text-[10px] font-bold uppercase">Team Size &amp; Cap:</span>
+            <strong className="text-slate-950 text-xs sm:text-sm">5 Members • Max 10 Teams</strong>
+          </div>
+          <div className="p-3 rounded-xl bg-white border border-slate-300">
+            <span className="text-slate-500 block text-[10px] font-bold uppercase">Eligibility:</span>
+            <strong className="text-emerald-700 text-xs sm:text-sm">YBN &amp; Visitors Both</strong>
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-xl bg-white border border-amber-300 font-mono text-xs text-amber-900 space-y-1">
+          <div className="font-bold flex items-center gap-1.5">
+            <CheckCircle2 className="w-3.5 h-3.5 text-amber-700" />
+            <span>How Quiz Team Registration Works:</span>
+          </div>
+          <p className="text-[11px] leading-relaxed text-amber-800">
+            Buzzer Round Quiz (Current Affairs) is capped at 10 teams of 5 members each, open to both YBN University students and external visitors. Click an open team slot below to join, or click an empty slot / enter a new Team Name below!
+          </p>
+        </div>
+
+        {/* 10 Team Slots Visual Picker */}
+        <div>
+          <label className="block text-xs font-bold font-mono text-slate-900 mb-2 uppercase">
+            Official 10 Team Slots (Click to Select or Claim):
+          </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-72 overflow-y-auto p-0.5">
+            {quizSlots.map((slot) => {
+              const isOccupied = slot.teamName !== null;
+              const isSelected = isOccupied && quizTeamVal.trim().toLowerCase() === slot.teamName?.toLowerCase();
+              const openCount = Math.max(0, 5 - slot.memberCount);
+
+              return (
+                <div
+                  key={slot.slot}
+                  onClick={() => {
+                    if (isOccupied && !slot.isFull) {
+                      setQuizTeam(slot.teamName!);
+                    } else if (!isOccupied) {
+                      if (!quizTeamVal.trim() || isJoiningExisting) {
+                        setQuizTeam(`Quiz Team ${slot.slot}`);
+                      }
+                    }
+                  }}
+                  className={`p-3 rounded-xl border-[1.5px] transition-all cursor-pointer text-left flex flex-col justify-between ${
+                    isSelected
+                      ? 'bg-white border-[#2B59FF] shadow-sm ring-2 ring-[#2B59FF]/30'
+                      : isOccupied
+                      ? slot.isFull
+                        ? 'bg-slate-100 border-slate-300 opacity-60 cursor-not-allowed'
+                        : 'bg-white border-slate-900 hover:border-[#2B59FF]'
+                      : 'bg-white/70 border-dashed border-slate-900/60 hover:bg-white'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[10px] font-bold px-1.5 py-0.2 rounded bg-slate-900 text-white">
+                        SLOT {slot.slot}
+                      </span>
+                      <span className={`font-mono text-[9px] font-bold px-1.5 py-0.2 rounded ${
+                        slot.isFull
+                          ? 'bg-red-100 text-red-700'
+                          : isOccupied
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        {slot.isFull ? 'FULL (5/5)' : isOccupied ? `${slot.memberCount}/5 (${openCount} spots)` : 'OPEN SLOT'}
+                      </span>
+                    </div>
+
+                    <div className="font-bold text-slate-950 text-xs truncate">
+                      {isOccupied ? slot.teamName : `Empty Slot #${slot.slot}`}
+                    </div>
+
+                    <div className="font-mono text-[10px] text-slate-500 truncate">
+                      {isOccupied ? `${openCount} spots remaining` : '5 spots available'}
+                    </div>
+                  </div>
+
+                  <div className="mt-2 pt-2 border-t border-slate-200/80 flex items-center justify-between text-[10px] font-mono">
+                    <div className="flex items-center gap-1">
+                      {[0, 1, 2, 3, 4].map(idx => (
+                        <span
+                          key={idx}
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            slot.members[idx] ? 'bg-[#2B59FF]' : 'bg-slate-300'
+                          }`}
+                        />
+                      ))}
+                    </div>
+
+                    <span className="font-bold text-[#2B59FF]">
+                      {isSelected ? '✓ SELECTED' : isOccupied ? (slot.isFull ? 'CLOSED' : 'JOIN →') : 'CREATE +'}
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Team Name Input with Live Dynamic Helper */}
+        <div>
+          <label className="block text-xs font-bold text-slate-800 mb-1">
+            Official Quiz Team Name <span className="text-red-500">*</span>
+          </label>
+          <input
+            type="text"
+            value={quizTeamVal}
+            onChange={(e) => setQuizTeam(e.target.value)}
+            placeholder="e.g. The Current Thinkers or click slot above"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-white border-[1.5px] border-slate-900 focus:border-[#2B59FF] text-xs sm:text-sm text-slate-950 font-bold focus:outline-none"
+          />
+
+          {/* Dynamic Helper Guidance */}
+          {quizTeamVal.trim() && (
+            <div className="mt-1.5">
+              {matchedSlot ? (
+                matchedSlot.isFull ? (
+                  <p className="font-mono text-xs text-red-600 font-bold flex items-center gap-1">
+                    <AlertCircle className="w-3.5 h-3.5" />
+                    <span>Team "{matchedSlot.teamName}" is already full with 5 members.</span>
+                  </p>
+                ) : (
+                  <p className="font-mono text-xs text-emerald-700 font-bold flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>Joining Team "{matchedSlot.teamName}" as Member #{matchedSlot.memberCount + 1} of 5 ({5 - matchedSlot.memberCount} spots open).</span>
+                  </p>
+                )
+              ) : isNewTeamBlocked ? (
+                <p className="font-mono text-xs text-red-600 font-bold flex items-center gap-1">
+                  <AlertCircle className="w-3.5 h-3.5" />
+                  <span>All 10 team slots have already been created. Please select an existing open team above.</span>
+                </p>
+              ) : (
+                <p className="font-mono text-xs text-[#2B59FF] font-bold flex items-center gap-1">
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Founding new Quiz Team "{quizTeamVal}" (Slot #{occupiedCount + 1} of 10). Share this exact Team Name with your 4 teammates!</span>
+                </p>
+              )}
+            </div>
+          )}
+
+          {(errors.quizTeamName || errors.teamName) && (
+            <p className="text-xs text-red-600 mt-1 font-bold">{errors.quizTeamName || errors.teamName}</p>
+          )}
+        </div>
+
+        {/* Teammates Roster Details */}
+        <div>
+          <label className="block text-xs font-bold text-slate-800 mb-1">
+            Team Members Roster (5 Members/Team — Optional if Teammates Register Individually)
+          </label>
+          <textarea
+            rows={3}
+            value={eventSpecificData.quizTeamMembers || ''}
+            onChange={(e) => {
+              const val = e.target.value;
+              setEventSpecificData(prev => ({ ...prev, quizTeamMembers: val }));
+            }}
+            placeholder="List your 4 teammates (e.g. 1. Rohan Kumar - ID/Roll, 2. Ananya - ID/Roll...)&#10;Teammates can also register individually using your exact Team Name above!"
+            className="w-full px-3.5 py-2.5 rounded-xl bg-white border-[1.5px] border-slate-900 focus:border-[#2B59FF] text-xs sm:text-sm text-slate-950 focus:outline-none resize-none font-mono"
+          />
         </div>
       </div>
     );

@@ -98,7 +98,7 @@ export const EventFilter: React.FC<EventFilterProps> = ({
             <option value="day_1">Day 1 — Dec 10 (Tech &amp; Innovation)</option>
             <option value="day_2">Day 2 — Dec 11 (Cultural &amp; Showcases)</option>
             <option value="day_3">Day 3 — Dec 12 (Finale &amp; DJ Night)</option>
-            <option value="tbd">Schedule TBA (Quiz, Poster Making, etc.)</option>
+            <option value="tbd">Schedule TBA (To Be Announced)</option>
           </select>
         </div>
 

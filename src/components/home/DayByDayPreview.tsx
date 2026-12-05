@@ -68,6 +68,16 @@ export const DayByDayPreview: React.FC = () => {
           tagColor: "bg-[#D1FAE5] text-emerald-950",
           desc: "Culinary stalls, regional flavours, artisan exhibitions, and student crafts.",
         },
+        {
+          name: "Buzzer Round Quiz",
+          category: "CURRENT AFFAIRS QUIZ",
+          venue: "Auditorium Hall C",
+          eligibility: "Open to All (10 Teams Cap)",
+          isOutside: true,
+          highlight: "CAP: 10 TEAMS (5 MEMBERS EACH)",
+          tagColor: "bg-[#FEF08A] text-slate-950",
+          desc: "Topic: Current Affairs. Screening & live buzzer finals for teams of 5 members (Strictly 10 teams max). Open to YBN & Visitors.",
+        },
       ]
     },
     day_2: {

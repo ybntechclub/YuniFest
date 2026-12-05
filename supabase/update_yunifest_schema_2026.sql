@@ -203,9 +203,23 @@ SET
   updated_at = NOW()
 WHERE slug = 'creative-craft-workshop';
 
--- 2.3 Quiz Competition
+-- 2.3 Buzzer Round Quiz (Day 1 • Current Affairs • 5 Members/Team • 10 Teams Cap)
 UPDATE public.events
 SET 
+  name = 'Buzzer Round Quiz',
+  description = 'Competitive buzzer-round quiz competition on Current Affairs. Teams of 5 members compete across screening & live buzzer finals (Max 10 teams).',
+  event_day = 'day_1',
+  eligible_participant_types = 'all',
+  capacity = 10,
+  capacity_unit = 'teams',
+  rules = ARRAY[
+    'Quiz Topic: Current Affairs.',
+    '5 members per team, strictly capped at 10 teams total on a first-come, first-registered basis.',
+    'Open to both YBN University students and external visiting college participants.',
+    'Preliminary written screening round followed by live buzzer on-stage finals.',
+    'Negative marking for wrong answers in buzzer rounds.',
+    'Timing will be officially announced and notified on this dashboard.'
+  ],
   student_coordinator = 'Kamil Hussain',
   updated_at = NOW()
 WHERE slug = 'quiz-competition';

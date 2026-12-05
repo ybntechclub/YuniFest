@@ -83,6 +83,7 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
     registration.event_name?.toLowerCase().includes('model') ? 'Model Representation' :
     registration.event_name?.toLowerCase().includes('poster') ? 'Poster Making' :
     registration.event_name?.toLowerCase().includes('sketch') ? 'Live Sketch Competition' :
+    (registration.event_name?.toLowerCase().includes('quiz') || registration.event_name?.toLowerCase().includes('buzzer')) ? 'Buzzer Round Quiz' :
     'General Visitor / Internal Attendance (No Competition)'
   );
 
@@ -259,8 +260,16 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
             </div>
 
             {/* Event Specific Sub-Details */}
-            {(rampWalkTheme || iksFormat || faceArtCategory || modelPartnerName) && (
+            {(rampWalkTheme || iksFormat || faceArtCategory || modelPartnerName || (eventData.quizTeamName && eventData.quizTeamName !== registration.team_name)) && (
               <div className="pt-2 border-t border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs font-mono">
+                {eventData.quizTeamName && eventData.quizTeamName !== registration.team_name && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200">
+                    <span className="text-[10px] text-amber-800 font-bold block uppercase">
+                      Buzzer Round Quiz Team (Current Affairs):
+                    </span>
+                    <strong className="text-amber-950 text-xs mt-0.5 block">{eventData.quizTeamName}</strong>
+                  </div>
+                )}
                 {rampWalkTheme && (
                   <div className="p-2.5 rounded-lg bg-purple-50 border border-purple-200">
                     <span className="text-[10px] text-purple-800 font-bold block uppercase flex items-center gap-1">

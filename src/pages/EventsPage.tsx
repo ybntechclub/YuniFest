@@ -9,6 +9,7 @@ import { Sparkles, Calendar, Layers, ShieldCheck, Flame, FileText, ArrowUpRight 
 export const EventsPage: React.FC = () => {
   const [events, setEvents] = useState<EventItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [, setRegRefreshTick] = useState(0);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -25,6 +26,10 @@ export const EventsPage: React.FC = () => {
       const data = await registrationStore.getEvents();
       setEvents(data);
       setIsLoading(false);
+      // Sync live registration counts in the background without blocking initial render
+      registrationStore.getRegistrations().then(() => {
+        setRegRefreshTick(t => t + 1);
+      });
     };
     loadEvents();
   }, []);
