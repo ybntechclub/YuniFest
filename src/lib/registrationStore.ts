@@ -1,4 +1,4 @@
-import { EventItem, RegistrationRecord, RegistrationStatus, ParticipantType } from '../types/database';
+import { EventItem, RegistrationRecord, RegistrationStatus, ParticipantType, FestivalCheckInDay, PassCheckInEntry } from '../types/database';
 import { INITIAL_EVENTS } from '../data/initialEvents';
 import { supabase, isSupabaseConfigured } from './supabase';
 import { generateRegistrationCode } from './utils';
@@ -971,6 +971,254 @@ class RegistrationStore {
     });
 
     return local || null;
+  }
+
+  // Configured Gate / Technical Verification Scanner PIN
+  private getConfiguredVerificationPin(): string {
+    return (
+      import.meta.env.YUNIFEST_VERIFICATION_PIN ||
+      import.meta.env.VITE_VERIFICATION_PIN ||
+      '879779'
+    ).trim();
+  }
+
+  verifyVerificationPin(pin: string): boolean {
+    const expectedPin = this.getConfiguredVerificationPin();
+    return Boolean(expectedPin && pin && pin.trim() === expectedPin);
+  }
+
+  // Parse raw QR scan string or pasted pass URL into clean lookup code
+  parseScannedPassCode(rawInput: string): string {
+    const trimmed = (rawInput || '').trim();
+    if (!trimmed) return '';
+    try {
+      if (trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.includes('?')) {
+        const url = trimmed.startsWith('http') ? new URL(trimmed) : new URL(`https://yunifest.local/${trimmed.replace(/^\/+/, '')}`);
+        const refParam = url.searchParams.get('ref') || url.searchParams.get('code');
+        if (refParam && refParam.trim()) return refParam.trim();
+      }
+    } catch {
+      // Fall through to raw string
+    }
+    return trimmed;
+  }
+
+  private hydrateRecord(row: any): RegistrationRecord {
+    return {
+      ...row,
+      event_name: this.getEventBySlugOrId(row.event_id)?.name || row.event_name || 'YUNIFEST 2026 Pass'
+    } as RegistrationRecord;
+  }
+
+  // Verify Pass QR Code strictly by exact registration_code (or optional reference lookup for manual desk search)
+  async verifyPassLookup(
+    query: string,
+    options?: { allowReferenceFallback?: boolean }
+  ): Promise<{
+    record: RegistrationRecord | null;
+    matchedBy: 'code' | 'reference' | null;
+    extractedCode: string;
+    error?: string;
+  }> {
+    const clean = this.parseScannedPassCode(query);
+    if (!clean) {
+      return { record: null, matchedBy: null, extractedCode: '' };
+    }
+
+    if (this.events.length === 0) {
+      await this.getEvents();
+    }
+
+    const escapedExact = clean.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
+    let networkError: string | undefined;
+
+    // 1. Strict exact registration_code lookup in live Supabase
+    if (isSupabaseConfigured) {
+      try {
+        const { data, error } = await supabase
+          .from('registrations')
+          .select('*')
+          .ilike('registration_code', escapedExact)
+          .limit(1);
+
+        if (error) {
+          console.warn('Supabase verifyPassLookup code query error:', error);
+          networkError = error.message;
+        } else if (data && data.length > 0 && data[0].registration_code?.trim().toLowerCase() === clean.toLowerCase()) {
+          return {
+            record: this.hydrateRecord(data[0]),
+            matchedBy: 'code',
+            extractedCode: clean,
+          };
+        }
+      } catch (err: any) {
+        console.warn('Supabase verifyPassLookup failed:', err);
+        networkError = err.message || 'Network error';
+      }
+    }
+
+    // Check exact registration_code in local memory/cache (covers unconfigured Supabase or transient offline fallback)
+    const localExact = this.registrations.find(
+      r => r.registration_code?.trim().toLowerCase() === clean.toLowerCase()
+    );
+    if (localExact && (!isSupabaseConfigured || networkError)) {
+      return {
+        record: this.hydrateRecord(localExact),
+        matchedBy: 'code',
+        extractedCode: clean,
+      };
+    }
+
+    // 2. Optional manual reference fallback (Student ID / Email / Mobile) — disabled for camera QR scans to prevent spoofing
+    if (options?.allowReferenceFallback) {
+      const refMatch = await this.getRegistrationByReference(clean);
+      if (refMatch) {
+        return {
+          record: this.hydrateRecord(refMatch),
+          matchedBy: 'reference',
+          extractedCode: clean,
+        };
+      }
+    }
+
+    return { record: null, matchedBy: null, extractedCode: clean, error: networkError };
+  }
+
+  private async fetchLatestRegistrationRow(regId: string): Promise<{ row: any; error?: string }> {
+    if (isSupabaseConfigured) {
+      try {
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(regId);
+        const query = supabase.from('registrations').select('*');
+        const { data, error } = isUuid
+          ? await query.eq('id', regId).limit(1)
+          : await query.eq('registration_code', regId).limit(1);
+
+        if (error) return { row: null, error: `Failed to fetch live pass record: ${error.message}` };
+        return { row: data && data.length > 0 ? data[0] : null };
+      } catch (err: any) {
+        return { row: null, error: err.message || 'Network error fetching registration.' };
+      }
+    }
+    const local = this.registrations.find(r => r.id === regId || r.registration_code === regId) || null;
+    return { row: local };
+  }
+
+  private async persistCheckInEventData(
+    targetRow: any,
+    nextEventSpecificData: Record<string, any>,
+    nowIso: string
+  ): Promise<{ record?: RegistrationRecord; error?: string }> {
+    let savedRow = { ...targetRow, event_specific_data: nextEventSpecificData, updated_at: nowIso };
+
+    if (isSupabaseConfigured) {
+      try {
+        const { data: updatedRows, error: updateErr } = await supabase
+          .from('registrations')
+          .update({ event_specific_data: nextEventSpecificData, updated_at: nowIso })
+          .eq('id', targetRow.id)
+          .select();
+
+        if (updateErr) return { error: `Failed to save check-in: ${updateErr.message}` };
+        if (updatedRows && updatedRows.length > 0) savedRow = updatedRows[0];
+      } catch (err: any) {
+        return { error: err.message || 'Network error saving check-in.' };
+      }
+    }
+
+    const hydrated = this.hydrateRecord(savedRow);
+    const localIdx = this.registrations.findIndex(r => r.id === hydrated.id);
+    if (localIdx !== -1) this.registrations[localIdx] = hydrated;
+    else this.registrations.unshift(hydrated);
+    this.saveRegistrations();
+
+    return { record: hydrated };
+  }
+
+  // Record Day-Wise Gate Check-In inside event_specific_data.checkIns (safe non-breaking Supabase persistence)
+  async markPassDayCheckIn(
+    regId: string,
+    dayKey: FestivalCheckInDay,
+    gateName: string,
+    verifiedBy: string = 'Technical & Gate Desk'
+  ): Promise<{
+    success: boolean;
+    alreadyCheckedIn?: boolean;
+    existingCheckIn?: PassCheckInEntry;
+    record?: RegistrationRecord;
+    error?: string;
+  }> {
+    const { row: targetRow, error: fetchErr } = await this.fetchLatestRegistrationRow(regId);
+    if (fetchErr) return { success: false, error: fetchErr };
+    if (!targetRow) return { success: false, error: 'Registration record not found.' };
+
+    const isConfirmed =
+      targetRow.registration_status === 'confirmed' &&
+      !String(targetRow.registration_code || '').startsWith('PENDING-');
+
+    if (!isConfirmed) {
+      return {
+        success: false,
+        record: this.hydrateRecord(targetRow),
+        error: `Pass status is "${targetRow.registration_status}". Only confirmed passes can check in.`
+      };
+    }
+
+    const existingData = (targetRow.event_specific_data && typeof targetRow.event_specific_data === 'object')
+      ? targetRow.event_specific_data
+      : {};
+    const existingCheckIns = (existingData.checkIns && typeof existingData.checkIns === 'object')
+      ? existingData.checkIns
+      : {};
+
+    if (existingCheckIns[dayKey]) {
+      return {
+        success: false,
+        alreadyCheckedIn: true,
+        existingCheckIn: existingCheckIns[dayKey] as PassCheckInEntry,
+        record: this.hydrateRecord(targetRow),
+        error: `Already checked in for ${dayKey.replace('_', ' ').toUpperCase()}.`
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const checkInEntry: PassCheckInEntry = {
+      checkedInAt: nowIso,
+      gate: (gateName || 'Main Gate').trim(),
+      verifiedBy: (verifiedBy || 'Technical & Gate Desk').trim(),
+      day: dayKey,
+    };
+
+    const nextEventSpecificData = {
+      ...existingData,
+      checkIns: { ...existingCheckIns, [dayKey]: checkInEntry },
+    };
+
+    const persisted = await this.persistCheckInEventData(targetRow, nextEventSpecificData, nowIso);
+    if (persisted.error) return { success: false, error: persisted.error };
+    return { success: true, record: persisted.record };
+  }
+
+  // Undo / Reset Day Check-In (for accidental scans or pre-event testing)
+  async undoPassDayCheckIn(
+    regId: string,
+    dayKey: FestivalCheckInDay
+  ): Promise<{ success: boolean; record?: RegistrationRecord; error?: string }> {
+    const { row: targetRow, error: fetchErr } = await this.fetchLatestRegistrationRow(regId);
+    if (fetchErr) return { success: false, error: fetchErr };
+    if (!targetRow) return { success: false, error: 'Registration record not found.' };
+
+    const existingData = (targetRow.event_specific_data && typeof targetRow.event_specific_data === 'object')
+      ? targetRow.event_specific_data
+      : {};
+    const existingCheckIns = { ...(existingData.checkIns || {}) };
+    delete existingCheckIns[dayKey];
+
+    const nowIso = new Date().toISOString();
+    const nextEventSpecificData = { ...existingData, checkIns: existingCheckIns };
+
+    const persisted = await this.persistCheckInEventData(targetRow, nextEventSpecificData, nowIso);
+    if (persisted.error) return { success: false, error: persisted.error };
+    return { success: true, record: persisted.record };
   }
 
   // Helper to extract and segregate 6 Treasure Hunting teams (5 members max each)

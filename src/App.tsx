@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, useLocation } from 'react-router-dom';
 import { LenisProvider } from './components/layout/LenisProvider';
 import { Navbar } from './components/layout/Navbar';
@@ -16,6 +16,8 @@ import { MyPassPage } from './pages/MyPassPage';
 import { AdminLoginPage } from './pages/AdminLoginPage';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { NotFoundPage } from './pages/NotFoundPage';
+
+const VerificationPage = lazy(() => import('./pages/VerificationPage'));
 
 // Scroll to top component on route changes
 const ScrollToTop = () => {
@@ -64,13 +66,15 @@ const ScrollToTop = () => {
 // Layout wrapper to conditionally show public Navbar & Footer
 const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const location = useLocation();
-  const isAdminRoute = location.pathname.startsWith('/admin');
+  const isInternalPortal =
+    location.pathname.startsWith('/admin') ||
+    location.pathname.startsWith('/verification');
 
   return (
     <div className="flex flex-col min-h-screen bg-[#07152F] text-slate-100 selection:bg-[#F5C451] selection:text-[#07152F] overflow-x-hidden w-full max-w-full">
-      {!isAdminRoute && <Navbar />}
+      {!isInternalPortal && <Navbar />}
       <main className="flex-grow">{children}</main>
-      {!isAdminRoute && <Footer />}
+      {!isInternalPortal && <Footer />}
     </div>
   );
 };
@@ -92,6 +96,20 @@ export const App: React.FC = () => {
             <Route path="/my-pass" element={<MyPassPage />} />
             <Route path="/admin/login" element={<AdminLoginPage />} />
             <Route path="/admin" element={<AdminDashboardPage />} />
+            <Route
+              path="/verification"
+              element={
+                <Suspense
+                  fallback={
+                    <div className="min-h-screen bg-[#F6F7F9] text-slate-950 flex items-center justify-center font-mono text-xs font-bold">
+                      Loading Gate Pass Scanner...
+                    </div>
+                  }
+                >
+                  <VerificationPage />
+                </Suspense>
+              }
+            />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </Layout>

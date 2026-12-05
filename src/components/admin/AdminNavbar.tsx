@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { Shield, LogOut, QrCode, Globe, CheckCircle2, AlertTriangle, Settings, Compass, Folder, Gamepad2, Utensils } from 'lucide-react';
+import { Shield, LogOut, QrCode, Globe, CheckCircle2, AlertTriangle, Settings, Compass, Folder, Gamepad2, Utensils, ScanLine } from 'lucide-react';
 import { isSupabaseConfigured } from '../../lib/supabase';
 import { GOOGLE_DRIVE_FOLDER_URL } from '../../lib/driveUpload';
 
@@ -129,6 +129,16 @@ export const AdminNavbar: React.FC<AdminNavbarProps> = ({
               <Folder className="w-3.5 h-3.5 text-[#2B59FF]" />
               <span>Receipts Drive</span>
             </a>
+
+            {/* Gate Pass Scanner Shortcut */}
+            <Link
+              to="/verification"
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-display font-bold bg-[#CCFF00] hover:bg-lime-300 text-slate-950 border border-slate-900 transition-colors shadow-sm ml-2"
+              title="Open Gate Pass QR Verification Scanner"
+            >
+              <ScanLine className="w-3.5 h-3.5" />
+              <span>Scan Pass</span>
+            </Link>
 
             {/* Live QR Generator Action */}
             <button
