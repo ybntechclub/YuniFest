@@ -206,6 +206,175 @@ async function ensureEligibleForEmail(
   return { eligible: true };
 }
 
+const EMAIL_ADDRESS_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const DEFAULT_TEST_EMAIL = 'sachinvishw193@gmail.com';
+
+async function postEmailJsTemplate(options: {
+  toEmail: string;
+  regCode: string;
+  templateParams: Record<string, string>;
+}): Promise<{ ok: boolean; status: number; responseText: string; error?: string }> {
+  const { toEmail, regCode, templateParams } = options;
+  const { serviceId, templateId, publicKey } = getEmailJsConfig();
+  if (!serviceId || !templateId || !publicKey) {
+    return {
+      ok: false,
+      status: 0,
+      responseText: '',
+      error: 'EmailJS credentials are not configured in environment variables.',
+    };
+  }
+
+  if (!EMAIL_ADDRESS_REGEX.test(toEmail)) {
+    return {
+      ok: false,
+      status: 0,
+      responseText: '',
+      error: `Invalid recipient email address: "${toEmail || '(empty)'}"`,
+    };
+  }
+
+  const requestPayload = JSON.stringify({
+    service_id: serviceId,
+    template_id: templateId,
+    user_id: publicKey,
+    template_params: templateParams,
+  });
+
+  try {
+    let lastStatus = 0;
+    let lastResponseText = '';
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(EMAILJS_API_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: requestPayload,
+      });
+
+      const responseText = await response.text();
+      lastStatus = response.status;
+      lastResponseText = responseText;
+
+      if (response.ok) {
+        return { ok: true, status: lastStatus, responseText };
+      }
+
+      if (response.status === 429 && attempt === 0) {
+        console.warn(`EmailJS rate-limited (HTTP 429) for ${toEmail}; retrying in 2.5s...`);
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        continue;
+      }
+
+      break;
+    }
+
+    const errorDetail = lastResponseText
+      ? `HTTP ${lastStatus}: ${lastResponseText}`
+      : `EmailJS request failed with HTTP ${lastStatus}`;
+    console.error('EmailJS rejected request:', {
+      status: lastStatus,
+      response: lastResponseText,
+      email: toEmail,
+      regCode,
+    });
+
+    return { ok: false, status: lastStatus, responseText: lastResponseText, error: errorDetail };
+  } catch (err: any) {
+    console.error('Email dispatch via EmailJS failed:', err);
+    return {
+      ok: false,
+      status: 0,
+      responseText: '',
+      error: err?.message || 'Network error sending email via EmailJS',
+    };
+  }
+}
+
+async function enqueueAndRunEmail(
+  meta: { email: string; fullName: string; registrationCode: string },
+  runner: () => Promise<EmailDispatchResult>
+): Promise<EmailDispatchResult> {
+  const now = Date.now();
+  const itemId = `mail-${now}-${Math.random().toString(36).slice(2, 7)}`;
+
+  const queueItem: QueuedEmailItem = {
+    id: itemId,
+    email: meta.email.trim(),
+    fullName: meta.fullName || 'Participant',
+    registrationCode: meta.registrationCode,
+    scheduledAt: now,
+    status: 'sending',
+  };
+
+  emailQueue = [...emailQueue, queueItem];
+  notifyEmailQueueListeners();
+
+  const result = await runner();
+  emailQueue = emailQueue.map((item) =>
+    item.id === itemId
+      ? {
+          ...item,
+          status: result.success ? 'sent' : 'failed',
+          message: result.message || result.error,
+        }
+      : item
+  );
+  notifyEmailQueueListeners();
+
+  setTimeout(() => {
+    emailQueue = emailQueue.filter((item) => item.id !== itemId || item.status === 'failed');
+    notifyEmailQueueListeners();
+  }, 10_000);
+
+  return result;
+}
+
+function buildTemplateParams(params: {
+  email: string;
+  fullName: string;
+  registrationCode: string;
+  day1Event: string;
+  day2Event: string;
+  day3Event: string;
+  studentIdNumber: string;
+  institutionName: string;
+  eventName: string;
+  transactionId: string;
+  amountInr: string;
+}): Record<string, string> {
+  const cleanEmail = params.email.trim();
+  const fullName = params.fullName.trim() || 'Festival Delegate';
+  const regCode = params.registrationCode.trim();
+  const qrCodeUrl = regCode
+    ? `https://quickchart.io/qr?text=${encodeURIComponent(regCode)}&size=220&margin=2&format=png`
+    : '';
+
+  return {
+    to_email: cleanEmail,
+    email: cleanEmail,
+    user_email: cleanEmail,
+    recipient_email: cleanEmail,
+    to: cleanEmail,
+    name: fullName,
+    to_name: fullName,
+    full_name: fullName,
+    registration_code: regCode,
+    day1_event: params.day1Event,
+    day2_event: params.day2Event,
+    day3_event: params.day3Event,
+    student_id_number: params.studentIdNumber,
+    institution_name: params.institutionName,
+    event_name: params.eventName,
+    transaction_id: params.transactionId,
+    amount_inr: params.amountInr,
+    whatsapp_url: DEFAULT_WHATSAPP_CHANNEL_URL,
+    qr_code_url: qrCodeUrl,
+  };
+}
+
 /**
  * Immediately posts the confirmation email payload to EmailJS REST API.
  */
@@ -268,99 +437,96 @@ async function dispatchEmailNow(
     'Grand Runway & EDM DJ Concert'
   );
 
-  const fullName = (record.full_name || 'Festival Delegate').trim();
-  const qrCodeUrl = regCode
-    ? `https://quickchart.io/qr?text=${encodeURIComponent(regCode)}&size=220&margin=2&format=png`
-    : '';
-
-  const templateParams = {
-    to_email: cleanEmail,
-    to_name: fullName,
-    full_name: fullName,
-    registration_code: regCode,
-    day1_event: day1Event,
-    day2_event: day2Event,
-    day3_event: day3Event,
-    student_id_number: (record.student_id_number || 'Registered Delegate').trim(),
-    institution_name: (record.institution_name || 'YBN University, Ranchi').trim(),
-    event_name: (record.event_name || 'YUNIFEST 2026 Festival Pass').trim(),
-    transaction_id:
+  const templateParams = buildTemplateParams({
+    email: cleanEmail,
+    fullName: record.full_name || 'Festival Delegate',
+    registrationCode: regCode,
+    day1Event,
+    day2Event,
+    day3Event,
+    studentIdNumber: (record.student_id_number || 'Registered Delegate').trim(),
+    institutionName: (record.institution_name || 'YBN University, Ranchi').trim(),
+    eventName: (record.event_name || 'YUNIFEST 2026 Festival Pass').trim(),
+    transactionId:
       record.payment_method === 'cash'
         ? 'CASH PAYMENT (VERIFIED)'
         : (record.transaction_id || 'Verified').trim(),
-    amount_inr: String(
+    amountInr: String(
       record.amount_inr || (record.participant_type === 'ybn_student' ? 399 : 499)
     ),
-    whatsapp_url: DEFAULT_WHATSAPP_CHANNEL_URL,
-    qr_code_url: qrCodeUrl,
-  };
-
-  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  if (!emailRegex.test(cleanEmail)) {
-    return {
-      success: false,
-      error: `Invalid recipient email address: "${cleanEmail || '(empty)'}"`,
-    };
-  }
-
-  const requestPayload = JSON.stringify({
-    service_id: serviceId,
-    template_id: templateId,
-    user_id: publicKey,
-    template_params: templateParams,
   });
 
-  try {
-    let lastStatus = 0;
-    let lastResponseText = '';
+  const res = await postEmailJsTemplate({
+    toEmail: cleanEmail,
+    regCode,
+    templateParams,
+  });
 
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await fetch(EMAILJS_API_URL, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: requestPayload,
+  if (res.ok) {
+    const sentAt = new Date().toISOString();
+    markAsEmailed(cleanEmail, regCode);
+    await registrationStore.updateEmailStatus(regCode || record.id, 'sent', sentAt);
+    return { success: true, message: `Email sent via EmailJS to ${cleanEmail}` };
+  }
+
+  return {
+    success: false,
+    error: res.error || 'EmailJS request failed',
+  };
+}
+
+/**
+ * Sends a single standalone test email directly via EmailJS without changing
+ * any registration record or Supabase email_status.
+ */
+export async function sendTestConfirmationEmail(
+  recipientEmail: string = DEFAULT_TEST_EMAIL
+): Promise<EmailDispatchResult> {
+  const cleanEmail = (recipientEmail || DEFAULT_TEST_EMAIL).trim();
+  if (!isEmailJsConfigured()) {
+    return { success: false, error: 'EmailJS credentials are not configured in environment variables.' };
+  }
+
+  const testCode = 'YUNIFEST-TEST-2026';
+
+  return await enqueueAndRunEmail(
+    {
+      email: cleanEmail,
+      fullName: 'EmailJS Single Test',
+      registrationCode: testCode,
+    },
+    async () => {
+      const res = await postEmailJsTemplate({
+        toEmail: cleanEmail,
+        regCode: testCode,
+        templateParams: buildTemplateParams({
+          email: cleanEmail,
+          fullName: 'Sachin Vishwakarma (Test)',
+          registrationCode: testCode,
+          day1Event: 'Technical & Innovation Day',
+          day2Event: 'Cultural Day Showcase & Competitions',
+          day3Event: 'Grand Runway & EDM DJ Concert',
+          studentIdNumber: 'TEST-VERIFY-001',
+          institutionName: 'YBN University, Ranchi',
+          eventName: 'YUNIFEST 2026 Festival Pass (Test)',
+          transactionId: 'TEST-DISPATCH',
+          amountInr: '399',
+        }),
       });
 
-      const responseText = await response.text();
-      lastStatus = response.status;
-      lastResponseText = responseText;
-
-      if (response.ok) {
-        const sentAt = new Date().toISOString();
-        markAsEmailed(cleanEmail, regCode);
-        await registrationStore.updateEmailStatus(regCode || record.id, 'sent', sentAt);
-        return { success: true, message: `Email sent via EmailJS to ${cleanEmail}` };
+      if (res.ok) {
+        return {
+          success: true,
+          message: `Test email sent via EmailJS to ${cleanEmail}`,
+        };
       }
 
-      if (response.status === 429 && attempt === 0) {
-        console.warn(`EmailJS rate-limited (HTTP 429) for ${cleanEmail}; retrying in 2.5s...`);
-        await new Promise((resolve) => setTimeout(resolve, 2500));
-        continue;
-      }
-
-      break;
+      return {
+        success: false,
+        error: res.error || 'EmailJS test dispatch failed',
+      };
     }
-
-    const errorDetail = lastResponseText
-      ? `HTTP ${lastStatus}: ${lastResponseText}`
-      : `EmailJS request failed with HTTP ${lastStatus}`;
-    console.error('EmailJS rejected request:', {
-      status: lastStatus,
-      response: lastResponseText,
-      email: cleanEmail,
-      regCode,
-    });
-
-    return {
-      success: false,
-      error: errorDetail,
-    };
-  } catch (err: any) {
-    console.error('Email dispatch via EmailJS failed:', err);
-    return { success: false, error: err?.message || 'Network error sending email via EmailJS' };
-  }
+  );
 }
 
 /**
@@ -415,39 +581,14 @@ export async function sendRegistrationConfirmationEmail(
     };
   }
 
-  const now = Date.now();
-  const itemId = `mail-${now}-${Math.random().toString(36).slice(2, 7)}`;
-
-  const queueItem: QueuedEmailItem = {
-    id: itemId,
-    email: record.email.trim(),
-    fullName: record.full_name || 'Participant',
-    registrationCode: code,
-    scheduledAt: now,
-    status: 'sending',
-  };
-
-  emailQueue = [...emailQueue, queueItem];
-  notifyEmailQueueListeners();
-
-  const result = await dispatchEmailNow(record, { forceResend: options?.forceResend });
-  emailQueue = emailQueue.map((item) =>
-    item.id === itemId
-      ? {
-          ...item,
-          status: result.success ? 'sent' : 'failed',
-          message: result.message || result.error,
-        }
-      : item
+  return await enqueueAndRunEmail(
+    {
+      email: record.email.trim(),
+      fullName: record.full_name || 'Participant',
+      registrationCode: code,
+    },
+    () => dispatchEmailNow(record, { forceResend: options?.forceResend })
   );
-  notifyEmailQueueListeners();
-
-  setTimeout(() => {
-    emailQueue = emailQueue.filter((item) => item.id !== itemId || item.status === 'failed');
-    notifyEmailQueueListeners();
-  }, 10_000);
-
-  return result;
 }
 
 /**
@@ -562,4 +703,5 @@ if (typeof window !== 'undefined') {
   (window as any).sendConfirmationEmailToUser = sendConfirmationEmailByAddress;
   (window as any).sendRegistrationConfirmationEmail = sendRegistrationConfirmationEmail;
   (window as any).sendConfirmedBatchEmails = sendConfirmedRegistrationsBatch;
+  (window as any).sendTestEmail = sendTestConfirmationEmail;
 }
