@@ -379,22 +379,23 @@ export const INITIAL_EVENTS: EventItem[] = [
     accent_color: "magenta",
   },
 
-  // ADDITIONAL CONFIRMED COMPETITIONS (Day TBD, editable by organizer)
   {
     id: "evt-quiz-competition",
     slug: "quiz-competition",
-    name: "Quiz Competition",
-    description: "Battle of intellect testing general awareness, science, technology, history, and pop culture.",
+    name: "Buzzer Round Quiz",
+    description: "Competitive buzzer-round quiz competition on Current Affairs. Teams of 5 members compete across screening & live buzzer finals (Max 10 teams).",
     category: "competition",
-    event_day: "tbd", // Explicitly unassigned per user request
+    event_day: "day_1",
     timing_display: "Schedule to be announced",
     venue: "Auditorium Hall C",
     registration_open: true,
-    eligible_participant_types: "all", // Open to Outside & YBN
-    capacity: 50,
+    eligible_participant_types: "all", // Applies to both YBN University students & Visitors
+    capacity: 10,
     capacity_unit: "teams",
     rules: [
-      "Teams of 2 participants.",
+      "Quiz Topic: Current Affairs.",
+      "5 members per team, strictly capped at 10 teams total on a first-come, first-registered basis.",
+      "Open to both YBN University students and external visiting college participants.",
       "Preliminary written screening round followed by live buzzer on-stage finals.",
       "Negative marking for wrong answers in buzzer rounds.",
       "Timing will be officially announced and notified on this dashboard."

@@ -3,7 +3,7 @@ import { INITIAL_EVENTS } from '../data/initialEvents';
 import { supabase, isSupabaseConfigured } from './supabase';
 import { generateRegistrationCode } from './utils';
 
-const EVENTS_STORAGE_KEY = 'yunifest_events_v5_2026';
+const EVENTS_STORAGE_KEY = 'yunifest_events_v6_2026';
 const REGISTRATIONS_STORAGE_KEY = 'yunifest_registrations_v1';
 const EVENT_OVERRIDES_KEY = 'yunifest_event_overrides_v1';
 
@@ -96,6 +96,32 @@ export interface FoodStallSlot {
   isOpen: boolean;
 }
 
+export interface QuizTeamMember {
+  id: string;
+  code: string;
+  name: string;
+  studentId: string;
+  phone: string;
+  email: string;
+  institution: string;
+  participantType: ParticipantType;
+  utr?: string;
+  amount: number;
+  status: RegistrationStatus;
+  receiptUrl?: string;
+  registeredAt: string;
+}
+
+export interface QuizTeamSlot {
+  slot: number; // 1 to 10
+  teamName: string | null;
+  members: QuizTeamMember[];
+  memberCount: number;
+  maxMembers: number; // 5
+  isFull: boolean;
+  isOpen: boolean;
+}
+
 class RegistrationStore {
   private events: EventItem[] = [];
   private registrations: RegistrationRecord[] = [];
@@ -111,6 +137,7 @@ class RegistrationStore {
       localStorage.removeItem('yunifest_events_v2');
       localStorage.removeItem('yunifest_events_v3_2026');
       localStorage.removeItem('yunifest_events_v4_2026');
+      localStorage.removeItem('yunifest_events_v5_2026');
       localStorage.removeItem(EVENT_OVERRIDES_KEY);
     } catch {
       // ignore
@@ -121,10 +148,11 @@ class RegistrationStore {
     if (storedEvents) {
       try {
         const parsed = JSON.parse(storedEvents);
-        // Verify that latest Day 1 events (Model Representation and Poster Making as separate events) are present
+        // Verify that latest Day 1 events (including Day 1 Buzzer Round Quiz cap 10) are present
         const hasLatestEvents = Array.isArray(parsed) && 
           parsed.some((e: EventItem) => e.slug === 'model-presentation' && e.name === 'Model Representation') &&
-          parsed.some((e: EventItem) => e.slug === 'poster-making' && e.name === 'Poster Making');
+          parsed.some((e: EventItem) => e.slug === 'poster-making' && e.name === 'Poster Making') &&
+          parsed.some((e: EventItem) => e.slug === 'quiz-competition' && e.event_day === 'day_1' && e.name === 'Buzzer Round Quiz' && e.capacity === 10);
         if (hasLatestEvents) {
           this.events = parsed;
         } else {
@@ -363,6 +391,10 @@ class RegistrationStore {
       const slots = this.getTreasureHuntingTeams();
       return slots.filter(s => s.teamName !== null).length;
     }
+    if (event?.slug === 'quiz-competition' || eventId === 'evt-quiz-competition' || eventId === 'quiz-competition' || eventId === '0d1d1fed-e188-4862-ad60-22e365a3d7d3') {
+      const slots = this.getQuizTeams();
+      return slots.filter(s => s.teamName !== null).length;
+    }
     const validIds = new Set<string>([eventId]);
     if (event) {
       if (event.id) validIds.add(event.id);
@@ -384,6 +416,18 @@ class RegistrationStore {
         available: hasOpenSpot,
         currentCount: occupiedTeams.length,
         maxCapacity: 6
+      };
+    }
+    if (event?.slug === 'quiz-competition' || eventId === 'evt-quiz-competition' || eventId === 'quiz-competition' || eventId === '0d1d1fed-e188-4862-ad60-22e365a3d7d3') {
+      const slots = this.getQuizTeams();
+      const occupiedTeams = slots.filter(s => s.teamName !== null);
+      const maxCap = event?.capacity || 10;
+      // Available if fewer than maxCap teams OR if any team still has < 5 members
+      const hasOpenSpot = occupiedTeams.length < maxCap || occupiedTeams.some(s => s.memberCount < 5);
+      return {
+        available: hasOpenSpot,
+        currentCount: occupiedTeams.length,
+        maxCapacity: maxCap
       };
     }
     const currentCount = this.getRegistrationCount(eventId);
@@ -478,6 +522,11 @@ class RegistrationStore {
       return { success: false, error: `This event is restricted to bonafide YBN University students only.` };
     }
 
+    // Refresh live registrations before enforcing Quiz team cap (10 teams max, 5 members/team)
+    if ((event.slug === 'quiz-competition' || event.id === 'evt-quiz-competition') && isSupabaseConfigured) {
+      await this.getRegistrations();
+    }
+
     // Capacity verification
     const capacityStatus = this.checkCapacityAvailable(registrationInput.event_id);
     if (!capacityStatus.available) {
@@ -485,6 +534,19 @@ class RegistrationStore {
         success: false,
         error: `Registration capacity reached for ${event.name} (${capacityStatus.currentCount}/${capacityStatus.maxCapacity} ${event.capacity_unit}).`
       };
+    }
+
+    if (event.slug === 'quiz-competition' || event.id === 'evt-quiz-competition') {
+      const targetQuizTeam = ((registrationInput.event_specific_data as any)?.quizTeamName || registrationInput.team_name || '').trim();
+      if (targetQuizTeam) {
+        const quizCheck = this.canJoinQuizTeam(targetQuizTeam);
+        if (!quizCheck.allowed) {
+          return {
+            success: false,
+            error: quizCheck.reason || `Team "${targetQuizTeam}" cannot accept additional members.`
+          };
+        }
+      }
     }
 
     // 1. Mobile number validation (strictly 10 digits)
@@ -1229,6 +1291,114 @@ class RegistrationStore {
         return { allowed: false, reason: `The food stall for "${existing.departmentName}" is already full with 5 members.` };
       }
       return { allowed: true };
+    }
+    return { allowed: true };
+  }
+
+  // Helper to extract and segregate Buzzer Round Quiz teams (10 teams max, 5 members per team)
+  getQuizTeams(records?: RegistrationRecord[]): QuizTeamSlot[] {
+    const list = records || this.registrations;
+    const quizEvent = this.getEventBySlugOrId('quiz-competition');
+    const maxTeams = quizEvent?.capacity || 10;
+    const quizIds = new Set<string>(['evt-quiz-competition', 'quiz-competition', '0d1d1fed-e188-4862-ad60-22e365a3d7d3']);
+    if (quizEvent?.id) quizIds.add(quizEvent.id);
+
+    const quizRegs = list
+      .filter(r => {
+        if (r.registration_status === 'rejected') return false;
+        const isDay1Quiz =
+          (r.day_1_event_id && quizIds.has(r.day_1_event_id)) ||
+          r.selected_events_by_day?.day_1?.slug === 'quiz-competition' ||
+          (r.selected_events_by_day?.day_1?.id && quizIds.has(r.selected_events_by_day.day_1.id)) ||
+          r.selected_events_by_day?.day_1?.name?.toLowerCase().includes('buzzer round quiz') ||
+          r.selected_events_by_day?.day_1?.name?.toLowerCase().includes('quiz');
+        const isMainQuiz =
+          quizIds.has(r.event_id) ||
+          r.event_name?.toLowerCase().includes('buzzer round quiz') ||
+          r.event_name?.toLowerCase().includes('quiz');
+        return Boolean(isDay1Quiz || isMainQuiz);
+      })
+      .sort((a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime());
+
+    const teamGroups = new Map<string, { originalName: string; members: QuizTeamMember[] }>();
+
+    for (const reg of quizRegs) {
+      const explicitName = (reg.event_specific_data?.quizTeamName || reg.team_name || '').trim();
+      const rawName = explicitName || `${reg.full_name}'s Team`;
+      const normKey = explicitName ? explicitName.toLowerCase() : `__solo_${reg.id}`;
+
+      if (!teamGroups.has(normKey)) {
+        teamGroups.set(normKey, { originalName: rawName, members: [] });
+      }
+      const group = teamGroups.get(normKey)!;
+      if (group.members.length < 5) {
+        group.members.push({
+          id: reg.id,
+          code: reg.registration_code,
+          name: reg.full_name,
+          studentId: reg.student_id_number,
+          phone: reg.mobile,
+          email: reg.email,
+          institution: reg.institution_name,
+          participantType: reg.participant_type,
+          utr: reg.transaction_id,
+          amount: reg.amount_inr || (reg.participant_type === 'ybn_student' ? 399 : 499),
+          status: reg.registration_status,
+          receiptUrl: reg.payment_screenshot_url,
+          registeredAt: reg.created_at,
+        });
+      }
+    }
+
+    const slots: QuizTeamSlot[] = [];
+    const teamEntries = Array.from(teamGroups.values());
+
+    for (let i = 0; i < maxTeams; i++) {
+      if (i < teamEntries.length) {
+        const team = teamEntries[i];
+        slots.push({
+          slot: i + 1,
+          teamName: team.originalName,
+          members: team.members,
+          memberCount: team.members.length,
+          maxMembers: 5,
+          isFull: team.members.length >= 5,
+          isOpen: team.members.length < 5,
+        });
+      } else {
+        slots.push({
+          slot: i + 1,
+          teamName: null,
+          members: [],
+          memberCount: 0,
+          maxMembers: 5,
+          isFull: false,
+          isOpen: true,
+        });
+      }
+    }
+
+    return slots;
+  }
+
+  // Check if a team name is eligible to join or create for Buzzer Round Quiz
+  canJoinQuizTeam(teamName: string, records?: RegistrationRecord[]): { allowed: boolean; reason?: string } {
+    if (!teamName || !teamName.trim()) {
+      return { allowed: false, reason: 'Official Quiz Team Name is required.' };
+    }
+    const slots = this.getQuizTeams(records);
+    const maxTeams = slots.length || 10;
+    const norm = teamName.trim().toLowerCase();
+    const existing = slots.find(s => s.teamName?.toLowerCase() === norm);
+    if (existing) {
+      if (existing.isFull) {
+        return { allowed: false, reason: `Team "${existing.teamName}" is already full with 5 members.` };
+      }
+      return { allowed: true };
+    }
+    const occupiedSlots = slots.filter(s => s.teamName !== null);
+    if (occupiedSlots.length >= maxTeams) {
+      return { allowed: false, reason: `All ${maxTeams} team slots for Buzzer Round Quiz are taken. Please join an open existing team.` };
     }
     return { allowed: true };
   }

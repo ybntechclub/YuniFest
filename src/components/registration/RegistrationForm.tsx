@@ -176,6 +176,9 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     } else if (nextEvent.slug === 'model-presentation' || nextEvent.slug === 'poster-making') {
       setTeamName(eventSpecificData.iksProjectTitle || '');
       setTeamDetails(eventSpecificData.iksTeamMembers || '');
+    } else if (nextEvent.slug === 'quiz-competition') {
+      setTeamName(eventSpecificData.quizTeamName || '');
+      setTeamDetails(eventSpecificData.quizTeamMembers || '');
     } else {
       setTeamName('');
       setTeamDetails('');
@@ -186,6 +189,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       delete copy.gameChoice;
       delete copy.teamName;
       delete copy.teamDetails;
+      delete copy.quizTeamName;
       for (let i = 0; i < 4; i++) {
         delete copy[`squad_${i}_name`];
         delete copy[`squad_${i}_ign`];
@@ -329,6 +333,18 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
           }
         }
       }
+
+      if (selectedDay1Event.slug === 'quiz-competition' || selectedDay1Event.id === 'evt-quiz-competition') {
+        const qTeam = (eventSpecificData.quizTeamName || '').trim();
+        if (!qTeam) {
+          errs.quizTeamName = "Quiz team name is required.";
+        } else {
+          const quizCheck = registrationStore.canJoinQuizTeam(qTeam);
+          if (!quizCheck.allowed) {
+            errs.quizTeamName = quizCheck.reason || "This quiz team is full or all 10 team slots are taken.";
+          }
+        }
+      }
     }
 
     // Check Day 2 Event Validations
@@ -454,6 +470,11 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
 
   // STEP 4: PASS ISSUANCE & PAYMENT
   if (currentStep === 4) {
+    const day2UsesTeam =
+      selectedDay2Event?.slug === 'treasure-hunting' ||
+      (selectedDay2Event?.slug === 'dance-competition' && (participationCategory === 'Duo' || participationCategory === 'Group')) ||
+      (selectedDay2Event?.slug === 'singing-competition' && (participationCategory === 'Multi' || participationCategory === 'Duo'));
+
     return (
       <PaymentStep
         participantType={participantType}
@@ -472,11 +493,15 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
           idCardConfirmed,
           teamName: selectedDay1Event?.slug === 'food-fest-flea-market'
             ? (eventSpecificData.foodStallDepartment || department || teamName).trim()
+            : selectedDay1Event?.slug === 'quiz-competition' && !day2UsesTeam
+            ? (eventSpecificData.quizTeamName || teamName || '').trim() || undefined
             : teamName.trim() || undefined,
           teamDetails: isVisitorGaming && Array.isArray(eventSpecificData.squadMembers)
             ? eventSpecificData.squadMembers
                 .map((m: any, idx: number) => `${idx + 1}. ${m.name || 'Player'} (IGN: ${m.ign || 'N/A'} | UID: ${m.uid || 'N/A'})`)
                 .join('\n')
+            : selectedDay1Event?.slug === 'quiz-competition' && !day2UsesTeam
+            ? (eventSpecificData.quizTeamMembers || teamDetails || '').trim() || undefined
             : teamDetails.trim() || undefined,
           participationCategory: selectedDay1Event?.slug === 'gaming-tournament'
             ? (isVisitorGaming
@@ -486,6 +511,8 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                 : 'Squad Member (4 Players)')
             : selectedDay1Event?.slug === 'food-fest-flea-market'
             ? 'Department Stall (5 Members)'
+            : selectedDay1Event?.slug === 'quiz-competition' && !(selectedDay2Event?.slug === 'dance-competition' || selectedDay2Event?.slug === 'singing-competition')
+            ? 'Team (5 Members • Current Affairs)'
             : participationCategory,
           eventSpecificData: {
             foodStallDepartment: selectedDay1Event?.slug === 'food-fest-flea-market'
@@ -493,6 +520,12 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
               : undefined,
             foodStallConcept: selectedDay1Event?.slug === 'food-fest-flea-market'
               ? eventSpecificData.foodStallConcept
+              : undefined,
+            quizTeamName: selectedDay1Event?.slug === 'quiz-competition'
+              ? (eventSpecificData.quizTeamName || '').trim() || undefined
+              : undefined,
+            quizTeamMembers: selectedDay1Event?.slug === 'quiz-competition'
+              ? (eventSpecificData.quizTeamMembers || '').trim() || undefined
               : undefined,
             gamingFormat: selectedDay1Event?.slug === 'gaming-tournament'
               ? (isVisitorGaming ? 'visitor_full_squad' : 'squad')
@@ -879,6 +912,8 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                             <span className={`text-[9px] font-mono ${isSelected ? 'text-slate-400' : 'text-slate-500'}`}>
                               {participantType === 'outside_student' && evt.slug === 'gaming-tournament'
                                 ? '[4-Player Team • ₹1499]'
+                                : evt.slug === 'quiz-competition'
+                                ? '[10 Teams • 5/Team • Current Affairs]'
                                 : `[${evt.capacity} ${evt.capacity_unit}]`}
                             </span>
                           )}
@@ -913,7 +948,9 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
                 {day1Events.map((evt) => (
                   <option key={evt.id} value={evt.id}>
                     {evt.name} — {evt.venue}
-                    {evt.capacity ? ` [Slots: ${evt.capacity} ${evt.capacity_unit}]` : ''}
+                    {evt.slug === 'quiz-competition'
+                      ? ' [Topic: Current Affairs • 10 teams (5 members/team)]'
+                      : evt.capacity ? ` [Slots: ${evt.capacity} ${evt.capacity_unit}]` : ''}
                   </option>
                 ))}
               </select>

@@ -251,6 +251,7 @@ export const PassCard: React.FC<PassCardProps> = ({ registration }) => {
                   registration.event_name?.toLowerCase().includes('face') ? 'Face Painting & Tattoo' :
                   registration.event_name?.toLowerCase().includes('model') ? 'Model & Poster Making' :
                   registration.event_name?.toLowerCase().includes('sketch') ? 'Live Sketch Competition' :
+                  (registration.event_name?.toLowerCase().includes('quiz') || registration.event_name?.toLowerCase().includes('buzzer')) ? 'Buzzer Round Quiz' :
                   'General Visitor / Internal Access'
                 )}
               </strong>
@@ -330,6 +331,22 @@ export const PassCard: React.FC<PassCardProps> = ({ registration }) => {
               {faceArtCategory || 'Face Painting'}
               {registration.event_specific_data?.modelPartnerName ? ` • Companion: ${registration.event_specific_data.modelPartnerName}` : ''}
             </span>
+          </div>
+        )}
+
+        {/* Quiz Team if registered alongside another team event */}
+        {registration.event_specific_data?.quizTeamName &&
+          registration.event_specific_data.quizTeamName !== registration.team_name && (
+          <div className="py-4 border-b-[1.5px] border-slate-900/10 font-mono text-xs">
+            <span className="text-slate-500 uppercase font-bold text-[10px] block">
+              BUZZER ROUND QUIZ TEAM (CURRENT AFFAIRS):
+            </span>
+            <span className="font-bold text-[#2B59FF]">{registration.event_specific_data.quizTeamName}</span>
+            {registration.event_specific_data?.quizTeamMembers && (
+              <span className="text-slate-700 text-[11px] block mt-1 whitespace-pre-wrap leading-relaxed">
+                {registration.event_specific_data.quizTeamMembers}
+              </span>
+            )}
           </div>
         )}
 

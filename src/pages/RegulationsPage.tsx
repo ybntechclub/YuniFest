@@ -53,7 +53,7 @@ export const RegulationsPage: React.FC = () => {
                 {[
                   "Dance Competition (Solo, Duo, Group)",
                   "Singing Competition (Solo & Multi)",
-                  "Quiz Competition (Teams of 2)",
+                  "Buzzer Round Quiz — Current Affairs (10 Teams Cap, 5 Members/Team)",
                   "Poster Making Competition",
                   "Reel Making Competition (30-60s)",
                   "Mimicry Competition",
