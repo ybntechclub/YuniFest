@@ -10,6 +10,8 @@ interface ImportMetaEnv {
   readonly VITE_ADMIN_PASSWORD?: string;
   readonly YUNIFEST_CASH_MODE_PIN?: string;
   readonly VITE_CASH_MODE_PIN?: string;
+  readonly YUNIFEST_VERIFICATION_PIN?: string;
+  readonly VITE_VERIFICATION_PIN?: string;
   readonly YUNIFEST_WHATSAPP_CHANNEL_URL?: string;
   readonly YUNIFEST_RESEND_API_KEY?: string;
 }

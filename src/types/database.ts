@@ -36,6 +36,15 @@ export interface EventItem {
   updated_at?: string;
 }
 
+export type FestivalCheckInDay = 'day_1' | 'day_2' | 'day_3';
+
+export interface PassCheckInEntry {
+  checkedInAt: string;
+  gate: string;
+  verifiedBy: string;
+  day: FestivalCheckInDay;
+}
+
 export interface RegistrationRecord {
   id: string;
   registration_code: string;
