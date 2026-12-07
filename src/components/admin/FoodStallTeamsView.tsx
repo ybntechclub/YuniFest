@@ -28,12 +28,18 @@ export const FoodStallTeamsView: React.FC<FoodStallTeamsViewProps> = ({
     const term = searchTerm.toLowerCase();
     if (slot.departmentName?.toLowerCase().includes(term)) return true;
     if (slot.stallConcept?.toLowerCase().includes(term)) return true;
-    return slot.members.some(
-      m => m.name.toLowerCase().includes(term) ||
-           m.studentId.toLowerCase().includes(term) ||
-           (m.utr && m.utr.toLowerCase().includes(term)) ||
-           m.phone.includes(term)
-    );
+    const termUtr = term.replace(/^utr\s*:?\s*/i, '').replace(/\s+/g, '');
+    return slot.members.some((m) => {
+      const cleanUtr = (m.utr || '').toLowerCase().replace(/\s+/g, '');
+      return (
+        m.name.toLowerCase().includes(term) ||
+        m.studentId.toLowerCase().includes(term) ||
+        (m.department && m.department.toLowerCase().includes(term)) ||
+        (m.utr && m.utr.toLowerCase().includes(term)) ||
+        (Boolean(termUtr) && cleanUtr.includes(termUtr)) ||
+        m.phone.includes(term)
+      );
+    });
   });
 
   const handleExportAllStalls = () => {

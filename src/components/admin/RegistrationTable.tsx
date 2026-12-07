@@ -36,9 +36,28 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [eventFilter, setEventFilter] = useState('all');
   const [participationFilter, setParticipationFilter] = useState<ParticipationFilterMode>('all');
+  const [departmentFilter, setDepartmentFilter] = useState('all');
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'upi'>('all');
+
+  const availableDepartments = useMemo(() => {
+    const map = new Map<string, { label: string; count: number }>();
+    for (const r of registrations) {
+      const rawDept = (r.department || '').trim();
+      if (!rawDept) continue;
+      const key = rawDept.toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, { label: rawDept, count: 1 });
+      }
+    }
+    return Array.from(map.entries())
+      .map(([key, val]) => ({ key, label: val.label, count: val.count }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+  }, [registrations]);
 
   // Precompute participation breakdown & grouped events for filter controls
   const participationCounts = useMemo(() => {
@@ -118,6 +137,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
     setSearchQuery('');
     setEventFilter('all');
     setParticipationFilter('all');
+    setDepartmentFilter('all');
     setTypeFilter('all');
     setStatusFilter('all');
     setPaymentFilter('all');
@@ -126,8 +146,10 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
   // Filtered registrations
   const filteredRegistrations = useMemo(() => {
     return registrations.filter((r) => {
-      // Search
+      // Search (includes name, UTR, code, email, institution, ID, department, course, mobile, team)
       const q = searchQuery.toLowerCase().trim();
+      const qUtr = q.replace(/^utr\s*:?\s*/i, '').replace(/\s+/g, '');
+      const cleanUtr = (r.transaction_id || '').toLowerCase().replace(/\s+/g, '');
       const matchSearch =
         !q ||
         r.full_name.toLowerCase().includes(q) ||
@@ -135,7 +157,11 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
         r.email.toLowerCase().includes(q) ||
         r.institution_name.toLowerCase().includes(q) ||
         r.student_id_number.toLowerCase().includes(q) ||
+        (r.department || '').toLowerCase().includes(q) ||
+        (r.course || '').toLowerCase().includes(q) ||
+        (r.mobile || '').toLowerCase().includes(q) ||
         (r.transaction_id || '').toLowerCase().includes(q) ||
+        (Boolean(qUtr) && cleanUtr.includes(qUtr)) ||
         (r.team_name || '').toLowerCase().includes(q);
 
       // Event (checks across Day 1, Day 2, Day 3 and primary event_id)
@@ -143,6 +169,12 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
 
       // Participation Scope (Pass Only, Single Event, Multi-Event 2+, etc.)
       const matchParticipation = matchesParticipationFilter(r, participationFilter, events);
+
+      // Department Filter
+      const regDeptNorm = (r.department || '').trim().toLowerCase();
+      const matchDepartment =
+        departmentFilter === 'all' ||
+        (departmentFilter === '__none__' ? regDeptNorm === '' : regDeptNorm === departmentFilter);
 
       // Type
       const matchType = typeFilter === 'all' || r.participant_type === typeFilter;
@@ -158,6 +190,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
         matchSearch &&
         matchEvent &&
         matchParticipation &&
+        matchDepartment &&
         matchType &&
         matchStatus &&
         matchPayment
@@ -169,6 +202,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
     searchQuery,
     eventFilter,
     participationFilter,
+    departmentFilter,
     typeFilter,
     statusFilter,
     paymentFilter,
@@ -178,6 +212,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
     statusFilter !== 'all' ||
     eventFilter !== 'all' ||
     participationFilter !== 'all' ||
+    departmentFilter !== 'all' ||
     typeFilter !== 'all' ||
     paymentFilter !== 'all' ||
     searchQuery.trim() !== '';
@@ -194,6 +229,9 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
       if (eventFilter !== 'all') {
         const ev = selectedEventObj;
         parts.push(ev ? ev.slug : 'event');
+      }
+      if (departmentFilter !== 'all') {
+        parts.push(departmentFilter === '__none__' ? 'no-dept' : departmentFilter.replace(/[^a-z0-9]+/g, '-'));
       }
       if (paymentFilter !== 'all') {
         parts.push(paymentFilter === 'cash' ? 'cash' : 'upi');
@@ -241,9 +279,19 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search name, code, ID, team..."
-            className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#F6F7F9] border-[1.5px] border-slate-900 focus:border-[#2B59FF] text-xs text-slate-950 font-medium focus:outline-none"
+            placeholder="Search name, UTR, code, ID, department, team..."
+            className="w-full h-10 pl-9 pr-8 rounded-xl bg-[#F6F7F9] border-[1.5px] border-slate-900 focus:border-[#2B59FF] text-xs text-slate-950 font-medium focus:outline-none"
           />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              aria-label="Clear search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-900"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {/* Right Action Buttons (never clipped or floating off-line) */}
@@ -314,7 +362,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
       </div>
 
       {/* Top Controls Row 2: Equal-Width Symmetrical Filter Dropdowns */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pb-3.5 mb-3 border-b border-slate-200">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 pb-3.5 mb-3 border-b border-slate-200">
         {/* Event Filter (matches across Day 1, Day 2 & Day 3) */}
         <select
           value={eventFilter}
@@ -395,6 +443,26 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
           <option value="all">All Types</option>
           <option value="ybn_student">YBN Students</option>
           <option value="outside_student">Visitors</option>
+        </select>
+
+        {/* Department Filter */}
+        <select
+          value={departmentFilter}
+          onChange={(e) => setDepartmentFilter(e.target.value)}
+          aria-label="Filter by department"
+          className={`w-full h-10 px-3 rounded-xl border text-xs font-bold focus:outline-none truncate ${
+            departmentFilter !== 'all'
+              ? 'bg-blue-50 border-[#2B59FF] text-[#2B59FF]'
+              : 'bg-white border-slate-300 text-slate-800'
+          }`}
+        >
+          <option value="all">All Departments</option>
+          {availableDepartments.map((dept) => (
+            <option key={dept.key} value={dept.key}>
+              {dept.label} ({dept.count})
+            </option>
+          ))}
+          <option value="__none__">No Department (Visitors)</option>
         </select>
 
         {/* Status Filter */}
@@ -556,7 +624,12 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
                     <td className="py-3.5 px-4">
                       <div className="font-bold text-slate-950">{reg.full_name}</div>
                       <div className="font-mono text-[10px] text-slate-500">{reg.student_id_number}</div>
-                      <div className="text-[10px] text-slate-400 truncate max-w-[150px]">{reg.institution_name}</div>
+                      {reg.department && (
+                        <div className="text-[10px] font-medium text-[#2B59FF] truncate max-w-[170px]" title={reg.department}>
+                          {reg.department}
+                        </div>
+                      )}
+                      <div className="text-[10px] text-slate-400 truncate max-w-[170px]">{reg.institution_name}</div>
                     </td>
 
                     {/* Event */}

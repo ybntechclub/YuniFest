@@ -1169,8 +1169,9 @@ class RegistrationStore {
           `email.ilike.%${raw}%`,
           `student_id_number.ilike.%${raw}%`
         ];
-        if (cleanDigits.length >= 7) {
+        if (cleanDigits.length >= 6) {
           filterParts.push(`mobile.ilike.%${cleanDigits}%`);
+          filterParts.push(`transaction_id.ilike.%${cleanDigits}%`);
         }
 
         const { data, error } = await supabase
@@ -1198,7 +1199,11 @@ class RegistrationStore {
       r.registration_code?.toLowerCase().includes(lower) ||
       r.email?.toLowerCase().includes(lower) ||
       r.student_id_number?.toLowerCase().includes(lower) ||
-      (cleanDigits.length >= 7 && r.mobile?.replace(/\D/g, '').includes(cleanDigits))
+      (r.transaction_id || '').toLowerCase().includes(lower) ||
+      (cleanDigits.length >= 6 && (
+        r.mobile?.replace(/\D/g, '').includes(cleanDigits) ||
+        (r.transaction_id || '').replace(/\D/g, '').includes(cleanDigits)
+      ))
     );
 
     return local || null;
