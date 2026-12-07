@@ -122,6 +122,240 @@ export interface QuizTeamSlot {
   isOpen: boolean;
 }
 
+export interface SelectedEventEntry {
+  day: 'day_1' | 'day_2' | 'day_3' | 'tbd';
+  dayLabel: string;
+  id: string;
+  slug: string;
+  name: string;
+}
+
+export interface RegistrationEventsSummary {
+  selectedEvents: SelectedEventEntry[];
+  eventCount: number;
+  isPassOnly: boolean;
+  isMultiEvent: boolean;
+  day1Event: SelectedEventEntry | null;
+  day2Event: SelectedEventEntry | null;
+  day3Event: SelectedEventEntry | null;
+  summaryText: string;
+}
+
+export type ParticipationFilterMode =
+  | 'all'
+  | 'pass_only'
+  | 'any_event'
+  | 'single_event'
+  | 'multi_event'
+  | '2_events'
+  | '3_events';
+
+function isPassOnlyEventIdentifier(val?: string | null): boolean {
+  if (!val) return false;
+  const norm = String(val).trim().toLowerCase();
+  return (
+    norm === 'fest-3day-pass' ||
+    norm === 'fest-pass' ||
+    norm === 'none' ||
+    norm === 'pass-only' ||
+    norm === 'yunifest 2026 three-day pass' ||
+    norm === 'yunifest 2026 pass'
+  );
+}
+
+function findCatalogEvent(
+  candidates: Array<string | undefined | null>,
+  events: EventItem[]
+): EventItem | undefined {
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const clean = String(raw).trim();
+    if (!clean || isPassOnlyEventIdentifier(clean)) continue;
+    const lower = clean.toLowerCase();
+    const withoutPrefix = lower.replace(/^evt-/, '');
+
+    const byIdOrSlug = events.find(
+      (e) =>
+        e.id.toLowerCase() === lower ||
+        e.slug.toLowerCase() === lower ||
+        e.slug.toLowerCase() === withoutPrefix ||
+        `evt-${e.slug.toLowerCase()}` === lower
+    );
+    if (byIdOrSlug) return byIdOrSlug;
+  }
+
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const clean = String(raw).trim().toLowerCase();
+    if (!clean || isPassOnlyEventIdentifier(clean)) continue;
+    const byName = events.find((e) => e.name.trim().toLowerCase() === clean);
+    if (byName) return byName;
+  }
+
+  return undefined;
+}
+
+export function extractRegistrationEvents(
+  reg: RegistrationRecord,
+  events: EventItem[] = INITIAL_EVENTS
+): RegistrationEventsSummary {
+  const daySpecs: Array<{ key: 'day_1' | 'day_2' | 'day_3'; label: string }> = [
+    { key: 'day_1', label: 'Day 1' },
+    { key: 'day_2', label: 'Day 2' },
+    { key: 'day_3', label: 'Day 3' },
+  ];
+
+  const byDayMap: Record<'day_1' | 'day_2' | 'day_3', SelectedEventEntry | null> = {
+    day_1: null,
+    day_2: null,
+    day_3: null,
+  };
+  const selectedEvents: SelectedEventEntry[] = [];
+
+  for (const { key, label } of daySpecs) {
+    const dayMeta =
+      reg.selected_events_by_day?.[key] ??
+      (reg.event_specific_data as any)?.selectedEventsByDay?.[key];
+    const rawDayId =
+      key === 'day_1'
+        ? reg.day_1_event_id
+        : key === 'day_2'
+        ? reg.day_2_event_id
+        : reg.day_3_event_id;
+
+    const metaId = typeof dayMeta === 'string' ? dayMeta : dayMeta?.id;
+    const metaSlug = typeof dayMeta === 'object' && dayMeta ? dayMeta.slug : undefined;
+    const metaName = typeof dayMeta === 'object' && dayMeta ? dayMeta.name : undefined;
+
+    if (!rawDayId && !metaId && !metaSlug && !metaName) continue;
+
+    const primaryRaw = rawDayId || metaId || metaSlug || metaName;
+    if (isPassOnlyEventIdentifier(primaryRaw)) continue;
+
+    const matched = findCatalogEvent([rawDayId, metaId, metaSlug, metaName], events);
+    const id =
+      matched?.id ||
+      (rawDayId ? String(rawDayId).trim() : '') ||
+      (metaId ? String(metaId).trim() : '') ||
+      (metaSlug ? String(metaSlug).trim() : '');
+    if (isPassOnlyEventIdentifier(id)) continue;
+
+    const slug =
+      matched?.slug ||
+      (metaSlug ? String(metaSlug).trim() : '') ||
+      (id.startsWith('evt-') ? id.slice(4) : '');
+    const name = matched?.name || (metaName ? String(metaName).trim() : '') || id;
+    if (!id && !slug && !name) continue;
+
+    const entry: SelectedEventEntry = {
+      day: key,
+      dayLabel: label,
+      id,
+      slug,
+      name,
+    };
+    byDayMap[key] = entry;
+    selectedEvents.push(entry);
+  }
+
+  // Fallback for single/legacy records where day_* columns were not populated
+  if (selectedEvents.length === 0 && reg.event_id && !isPassOnlyEventIdentifier(reg.event_id)) {
+    const fallbackNameCandidate =
+      reg.event_name && !isPassOnlyEventIdentifier(reg.event_name) ? reg.event_name : undefined;
+    const matched = findCatalogEvent([reg.event_id, fallbackNameCandidate], events);
+    const id = matched?.id || String(reg.event_id).trim();
+    const slug = matched?.slug || (id.startsWith('evt-') ? id.slice(4) : '');
+    const name = matched?.name || fallbackNameCandidate || id;
+    const day = matched?.event_day || 'tbd';
+    const dayLabel =
+      day === 'day_1' ? 'Day 1' : day === 'day_2' ? 'Day 2' : day === 'day_3' ? 'Day 3' : 'Event';
+
+    const entry: SelectedEventEntry = {
+      day,
+      dayLabel,
+      id,
+      slug,
+      name,
+    };
+    if (day === 'day_1' || day === 'day_2' || day === 'day_3') {
+      byDayMap[day] = entry;
+    }
+    selectedEvents.push(entry);
+  }
+
+  const eventCount = selectedEvents.length;
+  return {
+    selectedEvents,
+    eventCount,
+    isPassOnly: eventCount === 0,
+    isMultiEvent: eventCount >= 2,
+    day1Event: byDayMap.day_1,
+    day2Event: byDayMap.day_2,
+    day3Event: byDayMap.day_3,
+    summaryText:
+      eventCount === 0
+        ? 'Pass Only (No Event)'
+        : selectedEvents.map((e) => `${e.dayLabel}: ${e.name}`).join(' • '),
+  };
+}
+
+export function matchesEventFilter(
+  reg: RegistrationRecord,
+  eventFilter: string,
+  events: EventItem[] = INITIAL_EVENTS
+): boolean {
+  if (!eventFilter || eventFilter === 'all') return true;
+  const summary = extractRegistrationEvents(reg, events);
+  if (eventFilter === '__pass_only__') return summary.isPassOnly;
+  if (eventFilter === '__multi_event__') return summary.isMultiEvent;
+
+  const targetEvent = findCatalogEvent([eventFilter], events);
+  const rawLower = eventFilter.trim().toLowerCase();
+  const rawWithoutPrefix = rawLower.replace(/^evt-/, '');
+  const targetKeys = new Set<string>([rawLower, rawWithoutPrefix, `evt-${rawWithoutPrefix}`]);
+
+  if (targetEvent) {
+    targetKeys.add(targetEvent.id.toLowerCase());
+    targetKeys.add(targetEvent.slug.toLowerCase());
+    targetKeys.add(`evt-${targetEvent.slug.toLowerCase()}`);
+  }
+
+  return summary.selectedEvents.some((ev) => {
+    const idLower = ev.id.toLowerCase();
+    const slugLower = ev.slug.toLowerCase();
+    return (
+      (idLower && (targetKeys.has(idLower) || targetKeys.has(idLower.replace(/^evt-/, '')))) ||
+      (slugLower && targetKeys.has(slugLower)) ||
+      (!!targetEvent && ev.name.trim().toLowerCase() === targetEvent.name.trim().toLowerCase())
+    );
+  });
+}
+
+export function matchesParticipationFilter(
+  reg: RegistrationRecord,
+  mode: ParticipationFilterMode,
+  events: EventItem[] = INITIAL_EVENTS
+): boolean {
+  if (!mode || mode === 'all') return true;
+  const summary = extractRegistrationEvents(reg, events);
+  switch (mode) {
+    case 'pass_only':
+      return summary.eventCount === 0;
+    case 'any_event':
+      return summary.eventCount >= 1;
+    case 'single_event':
+      return summary.eventCount === 1;
+    case 'multi_event':
+      return summary.eventCount >= 2;
+    case '2_events':
+      return summary.eventCount === 2;
+    case '3_events':
+      return summary.eventCount === 3;
+    default:
+      return true;
+  }
+}
+
 class RegistrationStore {
   private events: EventItem[] = [];
   private registrations: RegistrationRecord[] = [];
@@ -1700,9 +1934,14 @@ class RegistrationStore {
 
   // Export registrations as CSV with UTR and Payment details
   exportRegistrationsToCSV(records: RegistrationRecord[]): string {
+    const catalog = this.events.length > 0 ? this.events : INITIAL_EVENTS;
     const headers = [
       "Registration Code",
       "Event Name",
+      "Participation Scope",
+      "Day 1 Event",
+      "Day 2 Event",
+      "Day 3 Event",
       "Participant Type",
       "Full Name",
       "Email",
@@ -1734,13 +1973,31 @@ class RegistrationStore {
     };
 
     const rows = records.map(r => {
+      const evSummary = extractRegistrationEvents(r, catalog);
+      const eventDisplayName =
+        evSummary.selectedEvents.length > 0
+          ? evSummary.selectedEvents.map(e => e.name).join(' | ')
+          : (r.event_name || this.getEventBySlugOrId(r.event_id)?.name || 'Pass Only (YUNIFEST 2026 Pass)');
+      const scopeLabel =
+        evSummary.eventCount === 0
+          ? 'Pass Only (0 Events)'
+          : evSummary.eventCount === 1
+          ? 'Single Event (1)'
+          : `Multi-Event (${evSummary.eventCount} Events)`;
+
       const specificDetails = r.event_specific_data 
-        ? Object.entries(r.event_specific_data).map(([k, v]) => `${k}: ${v}`).join('; ')
+        ? Object.entries(r.event_specific_data)
+            .map(([k, v]) => `${k}: ${typeof v === 'object' && v !== null ? JSON.stringify(v) : v}`)
+            .join('; ')
         : '';
 
       return [
         escapeCSV(r.registration_code),
-        escapeCSV(r.event_name || this.getEventBySlugOrId(r.event_id)?.name || r.event_id),
+        escapeCSV(eventDisplayName),
+        escapeCSV(scopeLabel),
+        escapeCSV(evSummary.day1Event?.name || 'None'),
+        escapeCSV(evSummary.day2Event?.name || 'None'),
+        escapeCSV(evSummary.day3Event?.name || 'None'),
         escapeCSV(r.participant_type === 'ybn_student' ? 'YBN Student' : 'Outside College'),
         escapeCSV(r.full_name),
         escapeCSV(r.email),
