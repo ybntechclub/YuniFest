@@ -1,10 +1,15 @@
 import React, { useState, useMemo } from 'react';
-import { RegistrationRecord, EventItem, RegistrationStatus, ParticipantType } from '../../types/database';
-import { registrationStore } from '../../lib/registrationStore';
+import { RegistrationRecord, EventItem, RegistrationStatus } from '../../types/database';
+import {
+  registrationStore,
+  extractRegistrationEvents,
+  matchesEventFilter,
+  matchesParticipationFilter,
+  ParticipationFilterMode,
+} from '../../lib/registrationStore';
 import { 
-  Search, Download, Filter, Eye, CheckCircle, Clock, 
-  XCircle, AlertCircle, ArrowUpDown, ChevronRight,
-  ExternalLink, FileText, RefreshCw, Trash2, Mail
+  Search, Download, Eye, CheckCircle, Clock, 
+  XCircle, AlertCircle, ExternalLink, RefreshCw, Trash2, Mail, X
 } from 'lucide-react';
 import { isGoogleDriveUrl, getDriveViewUrl } from '../../lib/driveUpload';
 import { isConfirmationEmailPending } from '../../lib/emailService';
@@ -30,9 +35,93 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [eventFilter, setEventFilter] = useState('all');
+  const [participationFilter, setParticipationFilter] = useState<ParticipationFilterMode>('all');
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'upi'>('all');
+
+  // Precompute participation breakdown & grouped events for filter controls
+  const participationCounts = useMemo(() => {
+    let passOnly = 0;
+    let singleEvent = 0;
+    let multiEvent = 0;
+    let twoEvents = 0;
+    let threeEvents = 0;
+
+    for (const r of registrations) {
+      const summary = extractRegistrationEvents(r, events);
+      if (summary.eventCount === 0) passOnly++;
+      else if (summary.eventCount === 1) singleEvent++;
+      else if (summary.eventCount >= 2) {
+        multiEvent++;
+        if (summary.eventCount === 2) twoEvents++;
+        if (summary.eventCount >= 3) threeEvents++;
+      }
+    }
+    return {
+      total: registrations.length,
+      passOnly,
+      singleEvent,
+      multiEvent,
+      twoEvents,
+      threeEvents,
+    };
+  }, [registrations, events]);
+
+  const groupedEvents = useMemo(() => {
+    const day1 = events.filter((e) => e.event_day === 'day_1');
+    const day2 = events.filter((e) => e.event_day === 'day_2');
+    const day3 = events.filter((e) => e.event_day === 'day_3');
+    const other = events.filter(
+      (e) => e.event_day !== 'day_1' && e.event_day !== 'day_2' && e.event_day !== 'day_3'
+    );
+    return { day1, day2, day3, other };
+  }, [events]);
+
+  const selectedEventObj = useMemo(
+    () =>
+      events.find(
+        (e) =>
+          e.id === eventFilter ||
+          e.slug === eventFilter ||
+          `evt-${e.slug}` === eventFilter
+      ),
+    [events, eventFilter]
+  );
+
+  // Sync handlers so choosing Pass Only never collides with a specific event filter
+  const handleParticipationChange = (nextMode: ParticipationFilterMode) => {
+    setParticipationFilter(nextMode);
+    if (nextMode === 'pass_only' && eventFilter !== 'all') {
+      setEventFilter('all');
+    }
+  };
+
+  const handleEventChange = (nextEvent: string) => {
+    if (nextEvent === '__pass_only__') {
+      setEventFilter('all');
+      setParticipationFilter('pass_only');
+      return;
+    }
+    if (nextEvent === '__multi_event__') {
+      setEventFilter('all');
+      setParticipationFilter('multi_event');
+      return;
+    }
+    setEventFilter(nextEvent);
+    if (nextEvent !== 'all' && participationFilter === 'pass_only') {
+      setParticipationFilter('all');
+    }
+  };
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setEventFilter('all');
+    setParticipationFilter('all');
+    setTypeFilter('all');
+    setStatusFilter('all');
+    setPaymentFilter('all');
+  };
 
   // Filtered registrations
   const filteredRegistrations = useMemo(() => {
@@ -46,10 +135,14 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
         r.email.toLowerCase().includes(q) ||
         r.institution_name.toLowerCase().includes(q) ||
         r.student_id_number.toLowerCase().includes(q) ||
-        (r.transaction_id || '').toLowerCase().includes(q);
+        (r.transaction_id || '').toLowerCase().includes(q) ||
+        (r.team_name || '').toLowerCase().includes(q);
 
-      // Event
-      const matchEvent = eventFilter === 'all' || r.event_id === eventFilter;
+      // Event (checks across Day 1, Day 2, Day 3 and primary event_id)
+      const matchEvent = matchesEventFilter(r, eventFilter, events);
+
+      // Participation Scope (Pass Only, Single Event, Multi-Event 2+, etc.)
+      const matchParticipation = matchesParticipationFilter(r, participationFilter, events);
 
       // Type
       const matchType = typeFilter === 'all' || r.participant_type === typeFilter;
@@ -61,34 +154,57 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
       const regPaymentMethod = (r.payment_method || 'upi').toLowerCase();
       const matchPayment = paymentFilter === 'all' || regPaymentMethod === paymentFilter;
 
-      return matchSearch && matchEvent && matchType && matchStatus && matchPayment;
+      return (
+        matchSearch &&
+        matchEvent &&
+        matchParticipation &&
+        matchType &&
+        matchStatus &&
+        matchPayment
+      );
     });
-  }, [registrations, searchQuery, eventFilter, typeFilter, statusFilter, paymentFilter]);
+  }, [
+    registrations,
+    events,
+    searchQuery,
+    eventFilter,
+    participationFilter,
+    typeFilter,
+    statusFilter,
+    paymentFilter,
+  ]);
 
   const isFiltered =
     statusFilter !== 'all' ||
     eventFilter !== 'all' ||
+    participationFilter !== 'all' ||
     typeFilter !== 'all' ||
     paymentFilter !== 'all' ||
     searchQuery.trim() !== '';
 
-  // Export CSV Handler (Exports filtered view or all records with full UTR/Cash details)
+  // Export CSV Handler (Exports filtered view or all records with full UTR/Cash & multi-day details)
   const handleExportCSV = (exportAll = false) => {
     const dataToExport = exportAll ? registrations : filteredRegistrations;
     let label = 'all';
     if (!exportAll && isFiltered) {
-      if (paymentFilter !== 'all') {
-        label = paymentFilter === 'cash' ? 'cash-payments' : 'online-upi';
-      } else if (statusFilter !== 'all') {
-        label = statusFilter;
-      } else if (eventFilter !== 'all') {
-        const ev = events.find(e => e.id === eventFilter);
-        label = ev ? ev.slug : 'event';
-      } else if (typeFilter !== 'all') {
-        label = typeFilter;
-      } else {
-        label = 'filtered';
+      const parts: string[] = [];
+      if (participationFilter !== 'all') {
+        parts.push(participationFilter.replace(/_/g, '-'));
       }
+      if (eventFilter !== 'all') {
+        const ev = selectedEventObj;
+        parts.push(ev ? ev.slug : 'event');
+      }
+      if (paymentFilter !== 'all') {
+        parts.push(paymentFilter === 'cash' ? 'cash' : 'upi');
+      }
+      if (statusFilter !== 'all') {
+        parts.push(statusFilter);
+      }
+      if (typeFilter !== 'all') {
+        parts.push(typeFilter);
+      }
+      label = parts.length > 0 ? parts.join('-') : 'filtered';
     }
     const csvContent = registrationStore.exportRegistrationsToCSV(dataToExport);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -116,40 +232,167 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
   return (
     <div className="bg-white border-[1.5px] border-slate-900 rounded-[32px] p-6 sm:p-8 shadow-solid-pop text-slate-950">
       
-      {/* Top Controls: Search and All Action Buttons strictly in 1 single horizontal row */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-3 mb-6 border-b border-slate-200 flex-nowrap w-full">
-        
+      {/* Top Controls Row 1: Search Input + Action Buttons */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 mb-3">
         {/* Search */}
-        <div className="relative min-w-[190px] sm:min-w-[220px] max-w-xs shrink-0">
+        <div className="relative w-full lg:max-w-md">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search participant, code, email..."
-            className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#F6F7F9] border-[1.5px] border-slate-900 focus:border-[#2B59FF] text-xs text-slate-950 font-medium focus:outline-none"
+            placeholder="Search name, code, ID, team..."
+            className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#F6F7F9] border-[1.5px] border-slate-900 focus:border-[#2B59FF] text-xs text-slate-950 font-medium focus:outline-none"
           />
         </div>
 
-        {/* Event Filter */}
+        {/* Right Action Buttons (never clipped or floating off-line) */}
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Purge Local Cache Button */}
+          <button
+            type="button"
+            onClick={handlePurgeCache}
+            className="inline-flex items-center justify-center gap-1 h-10 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono text-xs font-bold border border-slate-300 transition-colors whitespace-nowrap"
+            title="Clear browser local cache and re-sync directly from Supabase"
+          >
+            <span>Purge Cache</span>
+          </button>
+
+          {/* Refresh Button */}
+          {onRefresh && (
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="inline-flex items-center justify-center gap-1.5 h-10 px-3 rounded-xl bg-white hover:bg-slate-100 text-slate-800 font-display font-bold text-xs border border-slate-300 transition-colors shadow-sm whitespace-nowrap"
+              title="Sync records from Supabase"
+            >
+              <RefreshCw className="w-3.5 h-3.5 text-slate-600" />
+              <span>Refresh</span>
+            </button>
+          )}
+
+          {/* Send Confirmation Email to Confirmed + email_status IS NULL Users (30s Spaced Anti-Spam Queue) */}
+          {onSendConfirmedEmails && (
+            <button
+              type="button"
+              onClick={() => {
+                const eligibleList = filteredRegistrations.filter(isConfirmationEmailPending);
+                if (eligibleList.length === 0) {
+                  window.alert('All confirmed registrations in the current view have already been emailed (email_status = sent).');
+                  return;
+                }
+                if (
+                  window.confirm(
+                    `Send confirmation emails via EmailJS for ${eligibleList.length} confirmed user(s) with email_status = NULL?\n\n` +
+                      `(Pending registrations are skipped.)`
+                  )
+                ) {
+                  onSendConfirmedEmails(eligibleList);
+                }
+              }}
+              className="inline-flex items-center justify-center gap-1.5 h-10 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs border border-slate-900 transition-colors shadow-sm whitespace-nowrap"
+              title="Send EmailJS confirmation emails only to confirmed participants whose email_status is NULL"
+            >
+              <Mail className="w-3.5 h-3.5" />
+              <span>
+                Email Unsent ({filteredRegistrations.filter(isConfirmationEmailPending).length})
+              </span>
+            </button>
+          )}
+
+          {/* Single Clean Export CSV Button */}
+          <button
+            type="button"
+            onClick={() => handleExportCSV(false)}
+            className="inline-flex items-center justify-center gap-1.5 h-10 px-3.5 rounded-xl bg-[#FEF08A] hover:bg-yellow-300 text-slate-950 font-display font-bold text-xs border border-slate-900 transition-colors shadow-sm whitespace-nowrap"
+            title={isFiltered ? `Export only the ${filteredRegistrations.length} filtered records as CSV (with UTR numbers & Day 1-3 events)` : `Export all ${registrations.length} registrations as CSV (with UTR numbers & Day 1-3 events)`}
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export CSV {isFiltered ? `(${filteredRegistrations.length})` : `(${registrations.length})`}</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Top Controls Row 2: Equal-Width Symmetrical Filter Dropdowns */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 pb-3.5 mb-3 border-b border-slate-200">
+        {/* Event Filter (matches across Day 1, Day 2 & Day 3) */}
         <select
           value={eventFilter}
-          onChange={(e) => setEventFilter(e.target.value)}
-          className="px-2.5 py-2 rounded-xl bg-white border border-slate-300 text-xs text-slate-800 font-bold focus:outline-none max-w-[130px] sm:max-w-[150px] truncate shrink-0"
+          onChange={(e) => handleEventChange(e.target.value)}
+          aria-label="Filter by event"
+          className={`w-full h-10 px-3 rounded-xl border text-xs font-bold focus:outline-none truncate ${
+            eventFilter !== 'all'
+              ? 'bg-blue-50 border-[#2B59FF] text-[#2B59FF]'
+              : 'bg-white border-slate-300 text-slate-800'
+          }`}
         >
-          <option value="all">All Events</option>
-          {events.map((e) => (
-            <option key={e.id} value={e.id}>{e.name}</option>
-          ))}
+          <option value="all">All Events (All Days)</option>
+          <optgroup label="Quick Event Groups">
+            <option value="__pass_only__">Pass Only — No Event ({participationCounts.passOnly})</option>
+            <option value="__multi_event__">Multi-Event — 2+ Days ({participationCounts.multiEvent})</option>
+          </optgroup>
+          {groupedEvents.day1.length > 0 && (
+            <optgroup label="Day 1 Events">
+              {groupedEvents.day1.map((e) => (
+                <option key={e.id} value={e.id}>{e.name}</option>
+              ))}
+            </optgroup>
+          )}
+          {groupedEvents.day2.length > 0 && (
+            <optgroup label="Day 2 Events">
+              {groupedEvents.day2.map((e) => (
+                <option key={e.id} value={e.id}>{e.name}</option>
+              ))}
+            </optgroup>
+          )}
+          {groupedEvents.day3.length > 0 && (
+            <optgroup label="Day 3 Events">
+              {groupedEvents.day3.map((e) => (
+                <option key={e.id} value={e.id}>{e.name}</option>
+              ))}
+            </optgroup>
+          )}
+          {groupedEvents.other.length > 0 && (
+            <optgroup label="Other / General Events">
+              {groupedEvents.other.map((e) => (
+                <option key={e.id} value={e.id}>{e.name}</option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+
+        {/* Participation Scope Filter (Pass Only vs Single vs Multi-Event) */}
+        <select
+          value={participationFilter}
+          onChange={(e) => handleParticipationChange(e.target.value as ParticipationFilterMode)}
+          aria-label="Filter by participation scope"
+          className={`w-full h-10 px-3 rounded-xl border text-xs font-bold focus:outline-none truncate ${
+            participationFilter !== 'all'
+              ? 'bg-purple-50 border-purple-500 text-purple-900'
+              : 'bg-white border-slate-300 text-slate-800'
+          }`}
+        >
+          <option value="all">All Scopes ({participationCounts.total})</option>
+          <option value="pass_only">Pass Only / No Event ({participationCounts.passOnly})</option>
+          <option value="multi_event">Multi-Event / Multi-Day 2+ ({participationCounts.multiEvent})</option>
+          <option value="2_events">2 Events / 2 Days ({participationCounts.twoEvents})</option>
+          <option value="3_events">3 Events / All 3 Days ({participationCounts.threeEvents})</option>
+          <option value="single_event">Single Event Only ({participationCounts.singleEvent})</option>
+          <option value="any_event">Any Event Participant ({participationCounts.total - participationCounts.passOnly})</option>
         </select>
 
         {/* Type Filter */}
         <select
           value={typeFilter}
           onChange={(e) => setTypeFilter(e.target.value)}
-          className="px-2.5 py-2 rounded-xl bg-white border border-slate-300 text-xs text-slate-800 font-bold focus:outline-none shrink-0"
+          aria-label="Filter by participant type"
+          className={`w-full h-10 px-3 rounded-xl border text-xs font-bold focus:outline-none truncate ${
+            typeFilter !== 'all'
+              ? 'bg-blue-50 border-[#2B59FF] text-[#2B59FF]'
+              : 'bg-white border-slate-300 text-slate-800'
+          }`}
         >
-          <option value="all">All Participants</option>
+          <option value="all">All Types</option>
           <option value="ybn_student">YBN Students</option>
           <option value="outside_student">Visitors</option>
         </select>
@@ -158,7 +401,12 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="px-2.5 py-2 rounded-xl bg-white border border-slate-300 text-xs text-slate-800 font-bold focus:outline-none shrink-0"
+          aria-label="Filter by verification status"
+          className={`w-full h-10 px-3 rounded-xl border text-xs font-bold focus:outline-none truncate ${
+            statusFilter !== 'all'
+              ? 'bg-blue-50 border-[#2B59FF] text-[#2B59FF]'
+              : 'bg-white border-slate-300 text-slate-800'
+          }`}
         >
           <option value="all">All Statuses</option>
           <option value="confirmed">Confirmed</option>
@@ -172,9 +420,11 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
           value={paymentFilter}
           onChange={(e) => setPaymentFilter(e.target.value as 'all' | 'cash' | 'upi')}
           aria-label="Filter by payment mode"
-          className={`px-2.5 py-2 rounded-xl border text-xs font-bold focus:outline-none shrink-0 ${
+          className={`w-full h-10 px-3 rounded-xl border text-xs font-bold focus:outline-none truncate ${
             paymentFilter === 'cash'
               ? 'bg-emerald-50 border-emerald-500 text-emerald-900'
+              : paymentFilter !== 'all'
+              ? 'bg-blue-50 border-[#2B59FF] text-[#2B59FF]'
               : 'bg-white border-slate-300 text-slate-800'
           }`}
         >
@@ -182,69 +432,70 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
           <option value="cash">Cash Payment</option>
           <option value="upi">Online (UPI)</option>
         </select>
+      </div>
 
-        {/* Purge Local Cache Button */}
-        <button
-          type="button"
-          onClick={handlePurgeCache}
-          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-mono text-xs font-bold border border-slate-300 transition-colors whitespace-nowrap shrink-0"
-          title="Clear browser local cache and re-sync directly from Supabase"
-        >
-          <span>Purge Cache</span>
-        </button>
-
-        {/* Refresh Button */}
-        {onRefresh && (
+      {/* Top Controls Row 3: One-Click Participation Preset Pills & Filter Reset */}
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pb-3 border-b border-slate-100">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400 mr-1">
+            Quick View:
+          </span>
           <button
             type="button"
-            onClick={onRefresh}
-            className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-white hover:bg-slate-100 text-slate-800 font-display font-bold text-xs border border-slate-300 transition-colors shadow-sm whitespace-nowrap shrink-0"
-            title="Sync records from Supabase"
+            onClick={() => handleParticipationChange('all')}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border transition-colors ${
+              participationFilter === 'all'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+            }`}
           >
-            <RefreshCw className="w-3.5 h-3.5 text-slate-600" />
-            <span>Refresh</span>
+            All ({participationCounts.total})
           </button>
-        )}
-
-        {/* Send Confirmation Email to Confirmed + email_status IS NULL Users (30s Spaced Anti-Spam Queue) */}
-        {onSendConfirmedEmails && (
           <button
             type="button"
-            onClick={() => {
-              const eligibleList = filteredRegistrations.filter(isConfirmationEmailPending);
-              if (eligibleList.length === 0) {
-                window.alert('All confirmed registrations in the current view have already been emailed (email_status = sent).');
-                return;
-              }
-              if (
-                window.confirm(
-                  `Send confirmation emails via EmailJS for ${eligibleList.length} confirmed user(s) with email_status = NULL?\n\n` +
-                    `(Pending registrations are skipped.)`
-                )
-              ) {
-                onSendConfirmedEmails(eligibleList);
-              }
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-display font-bold text-xs border border-slate-900 transition-colors shadow-sm whitespace-nowrap shrink-0"
-            title="Send EmailJS confirmation emails only to confirmed participants whose email_status is NULL"
+            onClick={() => handleParticipationChange('multi_event')}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border transition-colors ${
+              participationFilter === 'multi_event'
+                ? 'bg-purple-700 text-white border-purple-900'
+                : 'bg-purple-50 text-purple-800 border-purple-200 hover:bg-purple-100'
+            }`}
           >
-            <Mail className="w-3.5 h-3.5" />
-            <span>
-              Email Unsent ({filteredRegistrations.filter(isConfirmationEmailPending).length})
-            </span>
+            Multi-Event 2+ ({participationCounts.multiEvent})
+          </button>
+          <button
+            type="button"
+            onClick={() => handleParticipationChange('single_event')}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border transition-colors ${
+              participationFilter === 'single_event'
+                ? 'bg-[#2B59FF] text-white border-slate-900'
+                : 'bg-blue-50 text-[#2B59FF] border-blue-200 hover:bg-blue-100'
+            }`}
+          >
+            Single Event ({participationCounts.singleEvent})
+          </button>
+          <button
+            type="button"
+            onClick={() => handleParticipationChange('pass_only')}
+            className={`px-2.5 py-1 rounded-full text-[11px] font-mono font-bold border transition-colors ${
+              participationFilter === 'pass_only'
+                ? 'bg-amber-500 text-slate-950 border-slate-900'
+                : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+            }`}
+          >
+            Pass Only / No Event ({participationCounts.passOnly})
+          </button>
+        </div>
+
+        {isFiltered && (
+          <button
+            type="button"
+            onClick={handleResetFilters}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 transition-colors"
+          >
+            <X className="w-3 h-3" />
+            <span>Reset Filters</span>
           </button>
         )}
-
-        {/* Single Clean Export CSV Button */}
-        <button
-          type="button"
-          onClick={() => handleExportCSV(false)}
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#FEF08A] hover:bg-yellow-300 text-slate-950 font-display font-bold text-xs border border-slate-900 transition-colors shadow-sm whitespace-nowrap shrink-0"
-          title={isFiltered ? `Export only the ${filteredRegistrations.length} filtered records as CSV (with UTR numbers)` : `Export all ${registrations.length} registrations as CSV (with UTR numbers)`}
-        >
-          <Download className="w-3.5 h-3.5" />
-          <span>Export CSV {isFiltered ? `(${filteredRegistrations.length})` : `(${registrations.length})`}</span>
-        </button>
       </div>
 
       {/* Counter bar & Event Alert */}
@@ -254,7 +505,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
       </div>
 
       {/* Quick Treasure Hunt Segregation Notice */}
-      {eventFilter === 'evt-treasure-hunting' && (
+      {(selectedEventObj?.slug === 'treasure-hunting' || eventFilter === 'evt-treasure-hunting') && (
         <div className="mb-4 p-3.5 rounded-2xl bg-[#FEF08A]/50 border border-slate-900 text-xs font-mono flex items-center justify-between">
           <span className="font-bold text-slate-900">
             TREASURE HUNTING: Filtered by 6 Teams Quota (5 members max per team). All records include UTR number in CSV export.
@@ -289,6 +540,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
             ) : (
               filteredRegistrations.map((reg) => {
                 const StatusIcon = statusBadges[reg.registration_status].icon;
+                const evSummary = extractRegistrationEvents(reg, events);
                 return (
                   <tr
                     key={reg.id}
@@ -308,10 +560,44 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
                     </td>
 
                     {/* Event */}
-                    <td className="py-3.5 px-4 max-w-[180px]">
-                      <div className="font-bold text-slate-950 truncate">{reg.event_name}</div>
+                    <td className="py-3.5 px-4 max-w-[230px]" title={evSummary.summaryText}>
+                      {evSummary.isPassOnly ? (
+                        <div>
+                          <span className="inline-block font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-300">
+                            PASS ONLY • NO EVENT
+                          </span>
+                          <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                            YUNIFEST 3-Day Festival Pass
+                          </div>
+                        </div>
+                      ) : evSummary.isMultiEvent ? (
+                        <div className="space-y-1">
+                          <span className="inline-block font-mono text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 border border-purple-300">
+                            {evSummary.eventCount} Events • Multi-Day
+                          </span>
+                          <div className="space-y-0.5">
+                            {evSummary.selectedEvents.map((ev) => (
+                              <div key={`${reg.id}-${ev.day}`} className="text-[11px] leading-tight text-slate-900 font-semibold truncate">
+                                <span className="font-mono text-[9px] text-slate-500 mr-1">{ev.dayLabel}:</span>
+                                {ev.name}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <div>
+                          <div className="font-bold text-slate-950 truncate">
+                            {evSummary.selectedEvents[0]?.name || reg.event_name}
+                          </div>
+                          {evSummary.selectedEvents[0] && (
+                            <span className="inline-block font-mono text-[9px] text-slate-500 uppercase mt-0.5">
+                              {evSummary.selectedEvents[0].dayLabel} Event
+                            </span>
+                          )}
+                        </div>
+                      )}
                       {reg.team_name && (
-                        <div className="text-[10px] text-[#2B59FF] font-mono truncate font-bold mt-0.5">
+                        <div className="text-[10px] text-[#2B59FF] font-mono truncate font-bold mt-1">
                           <span className="px-1.5 py-0.2 rounded bg-[#E0E7FF] border border-blue-200">
                             Team: {reg.team_name}
                           </span>
