@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RegistrationRecord, EventItem, RegistrationStatus } from '../types/database';
-import { registrationStore } from '../lib/registrationStore';
+import { registrationStore, RegistrationUpdateInput } from '../lib/registrationStore';
 import { AdminNavbar } from '../components/admin/AdminNavbar';
 import { StatsOverview } from '../components/admin/StatsOverview';
 import { RegistrationTable } from '../components/admin/RegistrationTable';
@@ -19,7 +19,7 @@ import {
   subscribeEmailQueue, 
   QueuedEmailItem 
 } from '../lib/emailService';
-import { Clock, CheckCircle, AlertCircle, Mail } from 'lucide-react';
+import { Clock, CheckCircle, AlertCircle, Mail, Pencil, Search } from 'lucide-react';
 
 export const AdminDashboardPage: React.FC = () => {
   const navigate = useNavigate();
@@ -30,6 +30,10 @@ export const AdminDashboardPage: React.FC = () => {
 
   // Modals & Email Queue Status
   const [selectedReg, setSelectedReg] = useState<RegistrationRecord | null>(null);
+  const [isModalEditMode, setIsModalEditMode] = useState(false);
+  const [codeLookupInput, setCodeLookupInput] = useState('');
+  const [codeLookupError, setCodeLookupError] = useState<string | null>(null);
+  const [isLookingUpCode, setIsLookingUpCode] = useState(false);
   const [isLiveQROpen, setIsLiveQROpen] = useState(false);
   const [emailQueue, setEmailQueue] = useState<QueuedEmailItem[]>([]);
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -131,6 +135,60 @@ export const AdminDashboardPage: React.FC = () => {
   const handleLogout = () => {
     sessionStorage.removeItem('yunifest_admin_auth');
     navigate('/admin/login');
+  };
+
+  const handleSaveRegistrationDetails = async (
+    regIdOrCode: string,
+    updates: RegistrationUpdateInput
+  ): Promise<{ success: boolean; data?: RegistrationRecord; error?: string }> => {
+    const res = await registrationStore.updateRegistrationDetails(regIdOrCode, updates);
+    if (res.success) {
+      const updatedList = await registrationStore.getRegistrations();
+      setRegistrations(updatedList);
+      const refreshedMatch =
+        updatedList.find(
+          (r) => r.id === res.data?.id || r.registration_code === res.data?.registration_code
+        ) || res.data;
+      if (refreshedMatch) {
+        setSelectedReg(refreshedMatch);
+      }
+    }
+    return res;
+  };
+
+  const handleLookupAndEditByCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const rawCode = codeLookupInput.trim();
+    if (!rawCode) {
+      setCodeLookupError('Please enter a Registration Code (e.g. YUNI-2026-XXXX).');
+      return;
+    }
+
+    setIsLookingUpCode(true);
+    setCodeLookupError(null);
+    try {
+      const norm = rawCode.toLowerCase();
+      let match =
+        registrations.find(
+          (r) =>
+            r.registration_code?.toLowerCase() === norm ||
+            r.id.toLowerCase() === norm
+        ) || null;
+
+      if (!match) {
+        match = await registrationStore.findRegistrationByCode(rawCode);
+      }
+
+      if (!match) {
+        setCodeLookupError(`No registration found matching code "${rawCode}".`);
+        return;
+      }
+
+      setIsModalEditMode(true);
+      setSelectedReg(match);
+    } finally {
+      setIsLookingUpCode(false);
+    }
   };
 
 
@@ -254,10 +312,68 @@ export const AdminDashboardPage: React.FC = () => {
             {activeTab === 'registrations' && (
               <div className="space-y-8 animate-fadeIn">
                 <StatsOverview registrations={registrations} events={events} />
+
+                {/* Quick Lookup & Edit Registration by Code */}
+                <div className="p-4 sm:p-5 rounded-[24px] bg-white border-[1.5px] border-slate-900 shadow-solid-pop space-y-2.5 font-mono text-xs text-slate-950">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <span className="font-bold uppercase block flex items-center gap-1.5 text-[#2B59FF]">
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Edit Student Data &amp; Event Days by Registration Code</span>
+                      </span>
+                      <span className="text-[11px] text-slate-600 block mt-0.5">
+                        Enter a student&apos;s Registration Code (e.g. YUNI-2026-XXXX) to update Day 1 / Day 2 / Day 3 events, team, department, or profile.
+                      </span>
+                    </div>
+
+                    <form
+                      onSubmit={handleLookupAndEditByCode}
+                      className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full lg:w-auto"
+                    >
+                      <div className="relative flex-1 sm:w-64">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={codeLookupInput}
+                          onChange={(e) => {
+                            setCodeLookupInput(e.target.value);
+                            if (codeLookupError) setCodeLookupError(null);
+                          }}
+                          placeholder="e.g. YUNI-2026-ABCD"
+                          aria-label="Registration Code to edit"
+                          className="w-full h-10 pl-9 pr-3 rounded-xl border-[1.5px] border-slate-900 bg-[#F6F7F9] text-slate-950 text-xs font-mono font-bold uppercase focus:outline-none focus:border-[#2B59FF]"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={isLookingUpCode}
+                        className="inline-flex items-center justify-center gap-1.5 h-10 px-4 rounded-xl bg-slate-950 hover:bg-slate-800 disabled:opacity-60 text-[#CCFF00] font-display font-bold text-xs border border-slate-900 transition-colors shadow-sm shrink-0"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>{isLookingUpCode ? 'Finding...' : 'Find & Edit'}</span>
+                      </button>
+                    </form>
+                  </div>
+
+                  {codeLookupError && (
+                    <div className="flex items-center gap-1.5 text-[11px] text-red-700 bg-red-50 border border-red-300 rounded-xl px-3 py-2 font-bold">
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                      <span>{codeLookupError}</span>
+                    </div>
+                  )}
+                </div>
+
                 <RegistrationTable
                   registrations={registrations}
                   events={events}
-                  onSelectRegistration={(reg) => setSelectedReg(reg)}
+                  onSelectRegistration={(reg) => {
+                    setIsModalEditMode(false);
+                    setSelectedReg(reg);
+                  }}
+                  onEditRegistration={(reg) => {
+                    setIsModalEditMode(true);
+                    setSelectedReg(reg);
+                  }}
                   onStatusUpdate={handleStatusUpdate}
                   onDeleteRegistration={handleDeleteRegistration}
                   onSendConfirmedEmails={(records) => {
@@ -272,7 +388,10 @@ export const AdminDashboardPage: React.FC = () => {
               <div className="animate-fadeIn">
                 <TreasureHuntTeamsView
                   registrations={registrations}
-                  onSelectRegistration={(reg) => setSelectedReg(reg)}
+                  onSelectRegistration={(reg) => {
+                    setIsModalEditMode(false);
+                    setSelectedReg(reg);
+                  }}
                   onStatusUpdate={handleStatusUpdate}
                   onRefresh={loadData}
                 />
@@ -283,7 +402,10 @@ export const AdminDashboardPage: React.FC = () => {
               <div className="animate-fadeIn">
                 <GamingTeamsView
                   registrations={registrations}
-                  onSelectRegistration={(reg) => setSelectedReg(reg)}
+                  onSelectRegistration={(reg) => {
+                    setIsModalEditMode(false);
+                    setSelectedReg(reg);
+                  }}
                   onStatusUpdate={handleStatusUpdate}
                   onRefresh={loadData}
                 />
@@ -294,7 +416,10 @@ export const AdminDashboardPage: React.FC = () => {
               <div className="animate-fadeIn">
                 <FoodStallTeamsView
                   registrations={registrations}
-                  onSelectRegistration={(reg) => setSelectedReg(reg)}
+                  onSelectRegistration={(reg) => {
+                    setIsModalEditMode(false);
+                    setSelectedReg(reg);
+                  }}
                   onStatusUpdate={handleStatusUpdate}
                   onRefresh={loadData}
                 />
@@ -316,8 +441,14 @@ export const AdminDashboardPage: React.FC = () => {
       {/* Detail Modal */}
       <RegistrationDetailModal
         registration={selectedReg}
-        onClose={() => setSelectedReg(null)}
+        events={events}
+        initialEditMode={isModalEditMode}
+        onClose={() => {
+          setSelectedReg(null);
+          setIsModalEditMode(false);
+        }}
         onStatusUpdate={handleStatusUpdate}
+        onSaveDetails={handleSaveRegistrationDetails}
         onDelete={handleDeleteRegistration}
       />
 

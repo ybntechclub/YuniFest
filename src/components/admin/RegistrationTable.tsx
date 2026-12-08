@@ -9,7 +9,7 @@ import {
 } from '../../lib/registrationStore';
 import { 
   Search, Download, Eye, CheckCircle, Clock, 
-  XCircle, AlertCircle, ExternalLink, RefreshCw, Trash2, Mail, X
+  XCircle, AlertCircle, ExternalLink, RefreshCw, Trash2, Mail, X, Pencil
 } from 'lucide-react';
 import { isGoogleDriveUrl, getDriveViewUrl } from '../../lib/driveUpload';
 import { isConfirmationEmailPending } from '../../lib/emailService';
@@ -18,6 +18,7 @@ interface RegistrationTableProps {
   registrations: RegistrationRecord[];
   events: EventItem[];
   onSelectRegistration: (reg: RegistrationRecord) => void;
+  onEditRegistration?: (reg: RegistrationRecord) => void;
   onStatusUpdate: (regId: string, status: RegistrationStatus) => void;
   onDeleteRegistration?: (regId: string) => void;
   onSendConfirmedEmails?: (records: RegistrationRecord[]) => void;
@@ -28,6 +29,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
   registrations,
   events,
   onSelectRegistration,
+  onEditRegistration,
   onStatusUpdate,
   onDeleteRegistration,
   onSendConfirmedEmails,
@@ -782,6 +784,17 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
                         >
                           <Eye className="w-3.5 h-3.5" />
                         </button>
+
+                        {onEditRegistration && (
+                          <button
+                            type="button"
+                            onClick={() => onEditRegistration(reg)}
+                            className="p-1.5 rounded-lg bg-[#FEF08A] hover:bg-yellow-300 text-slate-950 border border-slate-900/30 transition-colors"
+                            title="Edit Registration Data / Events"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
 
                         {onDeleteRegistration && (
                           <button

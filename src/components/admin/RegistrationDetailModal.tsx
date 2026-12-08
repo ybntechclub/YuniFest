@@ -1,24 +1,43 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { RegistrationRecord, RegistrationStatus } from '../../types/database';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  RegistrationRecord,
+  RegistrationStatus,
+  ParticipantType,
+  EventItem,
+} from '../../types/database';
 import { 
   X, CheckCircle, Clock, XCircle, AlertCircle, User, Building, Phone, Mail, 
   Award, ShieldCheck, Sparkles, CreditCard, FileImage, ExternalLink, Folder, 
-  Trash2, Calendar, Gamepad2, Palette, Shirt
+  Trash2, Calendar, Gamepad2, Palette, Shirt, Pencil, Save
 } from 'lucide-react';
 import { isGoogleDriveUrl, getDriveDirectImageUrl, getDrivePreviewUrl, getDriveViewUrl, GOOGLE_DRIVE_FOLDER_URL } from '../../lib/driveUpload';
 import { sendRegistrationConfirmationEmail } from '../../lib/emailService';
+import {
+  extractRegistrationEvents,
+  RegistrationUpdateInput,
+} from '../../lib/registrationStore';
+import { INITIAL_EVENTS } from '../../data/initialEvents';
 
 interface RegistrationDetailModalProps {
   registration: RegistrationRecord | null;
+  events?: EventItem[];
+  initialEditMode?: boolean;
   onClose: () => void;
   onStatusUpdate: (regId: string, newStatus: RegistrationStatus) => Promise<void>;
+  onSaveDetails?: (
+    regIdOrCode: string,
+    updates: RegistrationUpdateInput
+  ) => Promise<{ success: boolean; data?: RegistrationRecord; error?: string }>;
   onDelete?: (regId: string) => Promise<void>;
 }
 
 export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = ({
   registration,
+  events = INITIAL_EVENTS,
+  initialEditMode = false,
   onClose,
   onStatusUpdate,
+  onSaveDetails,
   onDelete,
 }) => {
   if (!registration) return null;
@@ -31,6 +50,62 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
   const [isSendingMail, setIsSendingMail] = useState(false);
   const [emailSentNotice, setEmailSentNotice] = useState<string | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+
+  const [isEditing, setIsEditing] = useState<boolean>(initialEditMode);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  // Catalog partitioned by festival day for Event Day dropdowns
+  const day1Options = useMemo(() => events.filter((e) => e.event_day === 'day_1'), [events]);
+  const day2Options = useMemo(() => events.filter((e) => e.event_day === 'day_2'), [events]);
+  const day3Options = useMemo(() => events.filter((e) => e.event_day === 'day_3'), [events]);
+  const otherOptions = useMemo(
+    () =>
+      events.filter(
+        (e) => e.event_day !== 'day_1' && e.event_day !== 'day_2' && e.event_day !== 'day_3'
+      ),
+    [events]
+  );
+
+  // Edit Form Fields
+  const [editFullName, setEditFullName] = useState('');
+  const [editStudentId, setEditStudentId] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editMobile, setEditMobile] = useState('');
+  const [editParticipantType, setEditParticipantType] = useState<ParticipantType>('ybn_student');
+  const [editInstitutionName, setEditInstitutionName] = useState('');
+  const [editInstitutionLocation, setEditInstitutionLocation] = useState('');
+  const [editDepartment, setEditDepartment] = useState('');
+  const [editCourse, setEditCourse] = useState('');
+  const [editAcademicYear, setEditAcademicYear] = useState('1st Year');
+
+  const [editDay1Id, setEditDay1Id] = useState('');
+  const [editDay2Id, setEditDay2Id] = useState('');
+  const [editDay3Id, setEditDay3Id] = useState('');
+  const [editCategory, setEditCategory] = useState('');
+  const [editTeamName, setEditTeamName] = useState('');
+  const [editTeamDetails, setEditTeamDetails] = useState('');
+
+  // Event-specific details
+  const [editQuizTeamName, setEditQuizTeamName] = useState('');
+  const [editFoodStallDept, setEditFoodStallDept] = useState('');
+  const [editGameChoice, setEditGameChoice] = useState('BGMI (Battlegrounds Mobile)');
+  const [editGameIgn, setEditGameIgn] = useState('');
+  const [editGameId, setEditGameId] = useState('');
+  const [editFaceArtCategory, setEditFaceArtCategory] = useState('Face Painting');
+  const [editModelPartnerName, setEditModelPartnerName] = useState('');
+  const [editIksFormat, setEditIksFormat] = useState('Working / Static 3D Model');
+  const [editRampWalkTheme, setEditRampWalkTheme] = useState('Waste to Wow (Eco / Upcycled Couture)');
+
+  // Payment & status fields
+  const [editStatus, setEditStatus] = useState<RegistrationStatus>(registration.registration_status);
+  const [editPaymentMethod, setEditPaymentMethod] = useState<'upi' | 'cash'>(
+    registration.payment_method || 'upi'
+  );
+  const [editAmountInr, setEditAmountInr] = useState<string>(
+    String(registration.amount_inr || (registration.participant_type === 'ybn_student' ? 399 : 499))
+  );
+  const [editTransactionId, setEditTransactionId] = useState<string>(registration.transaction_id || '');
 
   // Prevent background scroll and bind Escape key
   useEffect(() => {
@@ -48,10 +123,139 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
     };
   }, [onClose]);
 
-  // Keep internal status synced if parent registration updates
+  // Populate edit fields from registration record + extracted 3-day itinerary
+  const hydrateEditForm = (reg: RegistrationRecord) => {
+    const summary = extractRegistrationEvents(reg, events);
+    const resolveSelectValue = (entryId?: string, entrySlug?: string): string => {
+      if (!entryId && !entrySlug) return '';
+      const matched = events.find(
+        (e) =>
+          (entryId && (e.id === entryId || e.slug === entryId)) ||
+          (entrySlug && e.slug === entrySlug)
+      );
+      return matched ? matched.id : entryId || '';
+    };
+
+    const sp = reg.event_specific_data || {};
+    setEditFullName(reg.full_name || '');
+    setEditStudentId(reg.student_id_number || '');
+    setEditEmail(reg.email || '');
+    setEditMobile(reg.mobile || '');
+    setEditParticipantType(reg.participant_type);
+    setEditInstitutionName(reg.institution_name || '');
+    setEditInstitutionLocation(reg.institution_location || '');
+    setEditDepartment(reg.department || '');
+    setEditCourse(reg.course || '');
+    setEditAcademicYear(reg.academic_year || '1st Year');
+
+    setEditDay1Id(resolveSelectValue(summary.day1Event?.id, summary.day1Event?.slug));
+    setEditDay2Id(resolveSelectValue(summary.day2Event?.id, summary.day2Event?.slug));
+    setEditDay3Id(resolveSelectValue(summary.day3Event?.id, summary.day3Event?.slug));
+    setEditCategory(reg.participation_category || '');
+    setEditTeamName(reg.team_name || '');
+    setEditTeamDetails(reg.team_details || '');
+
+    setEditQuizTeamName(sp.quizTeamName || '');
+    setEditFoodStallDept(sp.foodStallDepartment || '');
+    setEditGameChoice(sp.gameChoice || 'BGMI (Battlegrounds Mobile)');
+    setEditGameIgn(sp.gameIgn || '');
+    setEditGameId(sp.gameId || '');
+    setEditFaceArtCategory(sp.faceArtCategory || reg.face_art_category || 'Face Painting');
+    setEditModelPartnerName(sp.modelPartnerName || '');
+    setEditIksFormat(sp.iksFormat || reg.iks_presentation_format || 'Working / Static 3D Model');
+    setEditRampWalkTheme(sp.rampWalkTheme || reg.ramp_walk_theme || 'Waste to Wow (Eco / Upcycled Couture)');
+
+    setEditStatus(reg.registration_status);
+    setEditPaymentMethod(reg.payment_method || 'upi');
+    setEditAmountInr(String(reg.amount_inr || (reg.participant_type === 'ybn_student' ? 399 : 499)));
+    setEditTransactionId(reg.transaction_id || '');
+    setEditError(null);
+  };
+
+  // Keep internal status & edit form synced if parent registration or initialEditMode changes
   useEffect(() => {
     setCurrentStatus(registration.registration_status);
-  }, [registration.registration_status]);
+    hydrateEditForm(registration);
+  }, [registration, events]);
+
+  useEffect(() => {
+    setIsEditing(initialEditMode);
+    setEditError(null);
+  }, [initialEditMode, registration.id]);
+
+  const handleSaveEdits = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onSaveDetails || isSavingEdit) return;
+
+    setIsSavingEdit(true);
+    setEditError(null);
+    setVerifiedNotice(null);
+
+    try {
+      const day1Obj = events.find((ev) => ev.id === editDay1Id);
+      const day2Obj = events.find((ev) => ev.id === editDay2Id);
+      const day3Obj = events.find((ev) => ev.id === editDay3Id);
+
+      const updates: RegistrationUpdateInput = {
+        full_name: editFullName.trim(),
+        student_id_number: editStudentId.trim(),
+        email: editEmail.trim(),
+        mobile: editMobile.replace(/\D/g, '').slice(0, 10),
+        participant_type: editParticipantType,
+        institution_name:
+          editParticipantType === 'ybn_student'
+            ? editInstitutionName.trim() || 'YBN University, Ranchi'
+            : editInstitutionName.trim(),
+        institution_location:
+          editParticipantType === 'outside_student' ? editInstitutionLocation.trim() : null,
+        department: editParticipantType === 'ybn_student' ? editDepartment.trim() : editDepartment.trim() || null,
+        course: editCourse.trim(),
+        academic_year: editAcademicYear,
+        day_1_event_id: editDay1Id || null,
+        day_2_event_id: editDay2Id || null,
+        day_3_event_id: editDay3Id || null,
+        participation_category: editCategory.trim() || null,
+        team_name: editTeamName.trim() || null,
+        team_details: editTeamDetails.trim() || null,
+        registration_status: editStatus,
+        payment_method: editPaymentMethod,
+        amount_inr: Number(editAmountInr),
+        transaction_id: editPaymentMethod === 'cash' ? null : editTransactionId.trim() || null,
+        event_specific_data: {
+          quizTeamName: day1Obj?.slug === 'quiz-competition' ? editQuizTeamName.trim() || undefined : undefined,
+          foodStallDepartment:
+            day1Obj?.slug === 'food-fest-flea-market' ? editFoodStallDept.trim() || editDepartment.trim() || undefined : undefined,
+          gameChoice: day1Obj?.slug === 'gaming-tournament' ? editGameChoice : undefined,
+          gameIgn: day1Obj?.slug === 'gaming-tournament' ? editGameIgn.trim() || undefined : undefined,
+          gameId: day1Obj?.slug === 'gaming-tournament' ? editGameId.trim() || undefined : undefined,
+          faceArtCategory: day1Obj?.slug === 'face-painting' ? editFaceArtCategory : undefined,
+          modelPartnerName: day1Obj?.slug === 'face-painting' ? editModelPartnerName.trim() || undefined : undefined,
+          iksFormat:
+            day1Obj?.slug === 'model-presentation' || day1Obj?.slug === 'poster-making'
+              ? editIksFormat
+              : undefined,
+          rampWalkTheme: day3Obj?.slug === 'ramp-walk-fashion-show' ? editRampWalkTheme : undefined,
+          // Also keep Day 2 team_name clear in view
+          ...(day2Obj ? {} : {}),
+        },
+      };
+
+      const res = await onSaveDetails(registration.registration_code || registration.id, updates);
+      if (res.success) {
+        setCurrentStatus(res.data?.registration_status || editStatus);
+        setIsEditing(false);
+        setVerifiedNotice(
+          `Saved changes for ${res.data?.registration_code || registration.registration_code} and synced to database.`
+        );
+      } else {
+        setEditError(res.error || 'Could not save changes.');
+      }
+    } catch (err: any) {
+      setEditError(err?.message || 'Unexpected error saving changes.');
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
 
   const isDrive = isGoogleDriveUrl(registration.payment_screenshot_url);
   const directImgUrl = isDrive ? getDriveDirectImageUrl(registration.payment_screenshot_url) : registration.payment_screenshot_url;
@@ -75,69 +279,52 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
 
   // 3-Day Itinerary Data Resolution
   const eventData = registration.event_specific_data || {};
-  const selectedByDay = eventData.selectedEventsByDay || {};
-  
-  const day1Name = selectedByDay.day_1?.name || (
-    registration.event_name?.toLowerCase().includes('gaming') ? 'Gaming Tournament (Free Fire & BGMI)' :
-    registration.event_name?.toLowerCase().includes('face') ? 'Face Painting & Tattoo Making' :
-    registration.event_name?.toLowerCase().includes('model') ? 'Model Representation' :
-    registration.event_name?.toLowerCase().includes('poster') ? 'Poster Making' :
-    registration.event_name?.toLowerCase().includes('sketch') ? 'Live Sketch Competition' :
-    (registration.event_name?.toLowerCase().includes('quiz') || registration.event_name?.toLowerCase().includes('buzzer')) ? 'Buzzer Round Quiz' :
-    'General Visitor / Internal Attendance (No Competition)'
-  );
+  const extractedSummary = extractRegistrationEvents(registration, events);
 
-  const day2Name = selectedByDay.day_2?.name || (
-    registration.event_name?.toLowerCase().includes('dance') ? 'Dance Competition' :
-    registration.event_name?.toLowerCase().includes('singing') ? 'Singing Competition' :
-    registration.event_name?.toLowerCase().includes('treasure') ? 'Treasure Hunting' :
-    registration.event_name?.toLowerCase().includes('reel') ? 'Reel Competition' :
-    registration.event_name?.toLowerCase().includes('mimicry') ? 'Mimicry & Stand-up Comedy' :
-    'General Visitor / Internal Attendance (No Competition)'
-  );
-
-  const day3Name = selectedByDay.day_3?.name || (
-    registration.event_name?.toLowerCase().includes('ramp') ? 'Ramp Walk / Fashion Show' :
-    'Grand Runway & EDM DJ Concert (Audience Entry)'
-  );
+  const day1Name =
+    extractedSummary.day1Event?.name ||
+    'General Visitor / Internal Attendance (No Competition)';
+  const day2Name =
+    extractedSummary.day2Event?.name ||
+    'General Visitor / Internal Attendance (No Competition)';
+  const day3Name =
+    extractedSummary.day3Event?.name ||
+    'Grand Runway & EDM DJ Concert (Audience Entry)';
 
   // Check whether participant actually selected the corresponding events across the 3 days
   const isGaming = Boolean(
-    selectedByDay.day_1?.slug?.toLowerCase().includes('gaming') ||
-    selectedByDay.day_1?.name?.toLowerCase().includes('gaming') ||
-    registration.event_name?.toLowerCase().includes('gaming')
+    extractedSummary.day1Event?.slug?.toLowerCase().includes('gaming') ||
+    extractedSummary.day1Event?.name?.toLowerCase().includes('gaming')
   );
 
   const isRampWalk = Boolean(
-    selectedByDay.day_3?.slug?.toLowerCase().includes('ramp') ||
-    selectedByDay.day_3?.name?.toLowerCase().includes('ramp') ||
-    registration.event_name?.toLowerCase().includes('ramp')
+    extractedSummary.day3Event?.slug?.toLowerCase().includes('ramp') ||
+    extractedSummary.day3Event?.name?.toLowerCase().includes('ramp')
   );
 
   const isIksOrModel = Boolean(
-    selectedByDay.day_1?.slug?.toLowerCase().includes('model') ||
-    selectedByDay.day_1?.slug?.toLowerCase().includes('iks') ||
-    selectedByDay.day_1?.name?.toLowerCase().includes('model') ||
-    selectedByDay.day_1?.name?.toLowerCase().includes('iks') ||
-    registration.event_name?.toLowerCase().includes('model') ||
-    registration.event_name?.toLowerCase().includes('iks')
+    extractedSummary.day1Event?.slug?.toLowerCase().includes('model') ||
+    extractedSummary.day1Event?.slug?.toLowerCase().includes('poster') ||
+    extractedSummary.day1Event?.slug?.toLowerCase().includes('iks') ||
+    extractedSummary.day1Event?.name?.toLowerCase().includes('model') ||
+    extractedSummary.day1Event?.name?.toLowerCase().includes('poster')
   );
 
   const isFaceArt = Boolean(
-    selectedByDay.day_1?.slug?.toLowerCase().includes('face') ||
-    selectedByDay.day_1?.slug?.toLowerCase().includes('tattoo') ||
-    selectedByDay.day_1?.name?.toLowerCase().includes('face') ||
-    selectedByDay.day_1?.name?.toLowerCase().includes('tattoo') ||
-    registration.event_name?.toLowerCase().includes('face') ||
-    registration.event_name?.toLowerCase().includes('tattoo')
+    extractedSummary.day1Event?.slug?.toLowerCase().includes('face') ||
+    extractedSummary.day1Event?.slug?.toLowerCase().includes('tattoo') ||
+    extractedSummary.day1Event?.name?.toLowerCase().includes('face')
   );
 
   const squadMembers = isGaming ? eventData.squadMembers : null;
   const isDuo = isGaming && (eventData.gamingFormat === 'duo' || (Array.isArray(squadMembers) && squadMembers.length === 2));
-  const rampWalkTheme = isRampWalk ? eventData.rampWalkTheme : null;
-  const iksFormat = isIksOrModel ? eventData.iksFormat : null;
-  const faceArtCategory = isFaceArt ? eventData.faceArtCategory : null;
+  const rampWalkTheme = isRampWalk ? (eventData.rampWalkTheme || registration.ramp_walk_theme) : null;
+  const iksFormat = isIksOrModel ? (eventData.iksFormat || registration.iks_presentation_format) : null;
+  const faceArtCategory = isFaceArt ? (eventData.faceArtCategory || registration.face_art_category) : null;
   const modelPartnerName = isFaceArt ? eventData.modelPartnerName : null;
+
+  const editingDay1Obj = events.find((e) => e.id === editDay1Id);
+  const editingDay3Obj = events.find((e) => e.id === editDay3Id);
 
   return (
     <div 
@@ -157,17 +344,41 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
         
         {/* Pinned Header */}
         <div className="p-4 sm:p-6 md:p-7 pb-3 sm:pb-4 shrink-0 border-b-[1.5px] border-slate-900/10 bg-white relative z-10">
-          <button
-            type="button"
-            onClick={onClose}
-            className="absolute top-3.5 right-3.5 sm:top-5 sm:right-5 p-1.5 sm:p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-950 border border-slate-900 shadow-sm transition-transform hover:scale-105 z-20"
-            aria-label="Close modal"
-          >
-            <X className="w-4 h-4 sm:w-5 sm:h-5" />
-          </button>
+          <div className="absolute top-3.5 right-3.5 sm:top-5 sm:right-5 flex items-center gap-2 z-20">
+            {onSaveDetails && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isEditing) {
+                    hydrateEditForm(registration);
+                    setIsEditing(false);
+                  } else {
+                    hydrateEditForm(registration);
+                    setIsEditing(true);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-full text-[11px] font-mono font-bold border border-slate-900 shadow-sm transition-colors ${
+                  isEditing
+                    ? 'bg-amber-100 hover:bg-amber-200 text-slate-950'
+                    : 'bg-[#CCFF00] hover:bg-lime-300 text-slate-950'
+                }`}
+              >
+                <Pencil className="w-3 h-3" />
+                <span>{isEditing ? 'Cancel Edit' : 'Edit Data'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 sm:p-2 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 hover:text-slate-950 border border-slate-900 shadow-sm transition-transform hover:scale-105"
+              aria-label="Close modal"
+            >
+              <X className="w-4 h-4 sm:w-5 sm:h-5" />
+            </button>
+          </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 mb-2 pr-10 sm:pr-12 flex-wrap">
-            <span className="font-mono text-xs sm:text-sm font-black text-[#2B59FF] px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200">
+          <div className="flex items-center gap-1.5 sm:gap-2 mb-2 pr-28 sm:pr-36 flex-wrap">
+            <span className="font-mono text-xs sm:text-sm font-black text-[#2B59FF] px-2.5 py-0.5 rounded-full bg-blue-50 border border-blue-200 select-all">
               {registration.registration_code}
             </span>
             <span className={`text-[10px] sm:text-[11px] font-mono font-bold uppercase tracking-wider px-2 sm:px-2.5 py-0.5 rounded-full border ${
@@ -182,12 +393,12 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
                 ? 'bg-emerald-100 text-emerald-950 border-emerald-400'
                 : 'bg-amber-100 text-amber-950 border-amber-400'
             }`}>
-              {currentStatus === 'confirmed' ? "● VERIFIED & CONFIRMED" : "○ PENDING PAYMENT REVIEW"}
+              {currentStatus === 'confirmed' ? "● VERIFIED & CONFIRMED" : `○ ${currentStatus.toUpperCase()}`}
             </span>
           </div>
 
           <h2 className="font-headline font-black text-xl sm:text-2xl md:text-3xl text-slate-950 truncate">
-            {registration.full_name}
+            {isEditing ? `Editing ${registration.registration_code}` : registration.full_name}
           </h2>
           <p className="font-mono text-[11px] sm:text-xs text-slate-500 mt-1">
             Student ID / Roll No: <strong className="text-slate-900">{registration.student_id_number}</strong>
@@ -202,8 +413,424 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
           className="overflow-y-auto p-4 sm:p-6 md:p-7 pt-3 sm:pt-4 space-y-3.5 sm:space-y-4 flex-1 overscroll-contain"
           style={{ WebkitOverflowScrolling: 'touch' }}
         >
-          
-          {/* 3-DAY FESTIVAL ITINERARY BREAKDOWN */}
+          {isEditing && onSaveDetails ? (
+            <form onSubmit={handleSaveEdits} className="space-y-4 font-mono text-xs">
+              {editError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-400 text-red-900 flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                  <span>{editError}</span>
+                </div>
+              )}
+
+              {/* 1. Edit 3-Day Festival Events */}
+              <div className="p-4 rounded-2xl bg-[#E0E7FF]/40 border-[1.5px] border-slate-900 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold uppercase text-[#2B59FF] flex items-center gap-1.5">
+                    <Calendar className="w-4 h-4" />
+                    <span>1. Edit 3-Day Events (by Day)</span>
+                  </span>
+                  <span className="text-[10px] text-slate-600">Reg Code: {registration.registration_code}</span>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">
+                    Day 1 Event (Dec 10 — Technical &amp; Innovation Day)
+                  </label>
+                  <select
+                    value={editDay1Id}
+                    onChange={(e) => setEditDay1Id(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-white border-[1.5px] border-slate-900 text-xs font-bold text-slate-950 focus:outline-none focus:border-[#2B59FF]"
+                  >
+                    <option value="">None / General Attendance (No Day 1 Competition)</option>
+                    {day1Options.map((ev) => (
+                      <option key={ev.id} value={ev.id}>
+                        {ev.name}{ev.eligible_participant_types === 'ybn_only' ? ' [YBN Only]' : ''}
+                      </option>
+                    ))}
+                    {otherOptions.length > 0 && (
+                      <optgroup label="Other / Special">
+                        {otherOptions.map((ev) => (
+                          <option key={ev.id} value={ev.id}>{ev.name}</option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">
+                    Day 2 Event (Dec 11 — Cultural Showcase &amp; Competitions)
+                  </label>
+                  <select
+                    value={editDay2Id}
+                    onChange={(e) => setEditDay2Id(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-white border-[1.5px] border-slate-900 text-xs font-bold text-slate-950 focus:outline-none focus:border-[#2B59FF]"
+                  >
+                    <option value="">None / General Attendance (No Day 2 Competition)</option>
+                    {day2Options.map((ev) => (
+                      <option key={ev.id} value={ev.id}>
+                        {ev.name}{ev.eligible_participant_types === 'ybn_only' ? ' [YBN Only]' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">
+                    Day 3 Event (Dec 12 — Grand Runway &amp; Finale)
+                  </label>
+                  <select
+                    value={editDay3Id}
+                    onChange={(e) => setEditDay3Id(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl bg-white border-[1.5px] border-slate-900 text-xs font-bold text-slate-950 focus:outline-none focus:border-[#2B59FF]"
+                  >
+                    <option value="">None / General Attendance (Audience for Runway &amp; DJ Night)</option>
+                    {day3Options.map((ev) => (
+                      <option key={ev.id} value={ev.id}>
+                        {ev.name}{ev.eligible_participant_types === 'ybn_only' ? ' [YBN Only]' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* 2. Edit Team & Event-Specific Details */}
+              <div className="p-4 rounded-2xl bg-[#FEF08A]/35 border-[1.5px] border-slate-900 space-y-3">
+                <span className="font-bold uppercase text-slate-950 block">
+                  2. Team, Category &amp; Event Details
+                </span>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">
+                      Team / Squad / Stall / Project Name
+                    </label>
+                    <input
+                      type="text"
+                      value={editTeamName}
+                      onChange={(e) => setEditTeamName(e.target.value)}
+                      placeholder="Leave blank if Solo / None"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950 focus:outline-none focus:border-[#2B59FF]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">
+                      Participation Category
+                    </label>
+                    <input
+                      type="text"
+                      value={editCategory}
+                      onChange={(e) => setEditCategory(e.target.value)}
+                      placeholder="Solo / Duo / Group / Team / Multi"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950 focus:outline-none focus:border-[#2B59FF]"
+                    />
+                  </div>
+                </div>
+
+                {editingDay1Obj?.slug === 'quiz-competition' && (
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">
+                      Quiz Team Name (Day 1 Current Affairs)
+                    </label>
+                    <input
+                      type="text"
+                      value={editQuizTeamName}
+                      onChange={(e) => setEditQuizTeamName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950 focus:outline-none focus:border-[#2B59FF]"
+                    />
+                  </div>
+                )}
+
+                {editingDay1Obj?.slug === 'food-fest-flea-market' && (
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">
+                      Food Stall Department Name
+                    </label>
+                    <input
+                      type="text"
+                      value={editFoodStallDept}
+                      onChange={(e) => setEditFoodStallDept(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950 focus:outline-none focus:border-[#2B59FF]"
+                    />
+                  </div>
+                )}
+
+                {editingDay1Obj?.slug === 'gaming-tournament' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">Game</label>
+                      <select
+                        value={editGameChoice}
+                        onChange={(e) => setEditGameChoice(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                      >
+                        <option value="BGMI (Battlegrounds Mobile)">BGMI</option>
+                        <option value="Free Fire Max">Free Fire Max</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">Player IGN</label>
+                      <input
+                        type="text"
+                        value={editGameIgn}
+                        onChange={(e) => setEditGameIgn(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">Player UID</label>
+                      <input
+                        type="text"
+                        value={editGameId}
+                        onChange={(e) => setEditGameId(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {editingDay1Obj?.slug === 'face-painting' && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">Body Art Format</label>
+                      <select
+                        value={editFaceArtCategory}
+                        onChange={(e) => setEditFaceArtCategory(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                      >
+                        <option value="Face Painting">Face Painting</option>
+                        <option value="Tattoo Making (Temporary Body Art)">Tattoo Making</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">Model Companion</label>
+                      <input
+                        type="text"
+                        value={editModelPartnerName}
+                        onChange={(e) => setEditModelPartnerName(e.target.value)}
+                        className="w-full px-2.5 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {editingDay3Obj?.slug === 'ramp-walk-fashion-show' && (
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">
+                      Ramp Walk Theme
+                    </label>
+                    <select
+                      value={editRampWalkTheme}
+                      onChange={(e) => setEditRampWalkTheme(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                    >
+                      <option value="Waste to Wow (Eco / Upcycled Couture)">Waste to Wow (Eco / Upcycled Couture)</option>
+                      <option value="Divas and Beasts (Avant-Garde & Fantasy Glamour)">Divas and Beasts (Avant-Garde &amp; Fantasy Glamour)</option>
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-700 mb-1">
+                    Team Members / Event Notes
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={editTeamDetails}
+                    onChange={(e) => setEditTeamDetails(e.target.value)}
+                    placeholder="Optional teammate names or performance notes"
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs text-slate-950 resize-none focus:outline-none focus:border-[#2B59FF]"
+                  />
+                </div>
+              </div>
+
+              {/* 3. Edit Participant Identity & Academic Info */}
+              <div className="p-4 rounded-2xl bg-[#F6F7F9] border border-slate-300 space-y-3">
+                <span className="font-bold uppercase text-slate-950 block">
+                  3. Participant Profile &amp; Department
+                </span>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Full Name *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editFullName}
+                      onChange={(e) => setEditFullName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Student ID / Roll No *</label>
+                    <input
+                      type="text"
+                      required
+                      value={editStudentId}
+                      onChange={(e) => setEditStudentId(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Email *</label>
+                    <input
+                      type="email"
+                      required
+                      value={editEmail}
+                      onChange={(e) => setEditEmail(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Mobile (10 digits) *</label>
+                    <input
+                      type="tel"
+                      required
+                      maxLength={10}
+                      value={editMobile}
+                      onChange={(e) => setEditMobile(e.target.value.replace(/\D/g, '').slice(0, 10))}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Participant Type</label>
+                    <select
+                      value={editParticipantType}
+                      onChange={(e) => setEditParticipantType(e.target.value as ParticipantType)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                    >
+                      <option value="ybn_student">YBN Internal Student</option>
+                      <option value="outside_student">Visiting College Student</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Department / Faculty</label>
+                    <input
+                      type="text"
+                      value={editDepartment}
+                      onChange={(e) => setEditDepartment(e.target.value)}
+                      placeholder="e.g. Department of Pharmacy"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Institution</label>
+                    <input
+                      type="text"
+                      value={editInstitutionName}
+                      onChange={(e) => setEditInstitutionName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Course &amp; Year</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        type="text"
+                        value={editCourse}
+                        onChange={(e) => setEditCourse(e.target.value)}
+                        placeholder="Course"
+                        className="w-full px-2.5 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                      />
+                      <input
+                        type="text"
+                        value={editAcademicYear}
+                        onChange={(e) => setEditAcademicYear(e.target.value)}
+                        placeholder="Year"
+                        className="w-full px-2.5 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 4. Edit Status & Payment */}
+              <div className="p-4 rounded-2xl bg-white border border-slate-300 space-y-3">
+                <span className="font-bold uppercase text-slate-950 block">
+                  4. Status &amp; Payment Details
+                </span>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Status</label>
+                    <select
+                      value={editStatus}
+                      onChange={(e) => setEditStatus(e.target.value as RegistrationStatus)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                    >
+                      <option value="confirmed">Confirmed</option>
+                      <option value="pending">Pending</option>
+                      <option value="waitlisted">Waitlisted</option>
+                      <option value="rejected">Rejected</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Payment Method</label>
+                    <select
+                      value={editPaymentMethod}
+                      onChange={(e) => setEditPaymentMethod(e.target.value as 'upi' | 'cash')}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                    >
+                      <option value="upi">Online UPI</option>
+                      <option value="cash">Cash Counter</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">Amount (INR) *</label>
+                    <input
+                      type="number"
+                      min={1}
+                      required
+                      value={editAmountInr}
+                      onChange={(e) => setEditAmountInr(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                    />
+                  </div>
+                  {editPaymentMethod === 'upi' && (
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-600 mb-1">UTR / Transaction ID</label>
+                      <input
+                        type="text"
+                        value={editTransactionId}
+                        onChange={(e) => setEditTransactionId(e.target.value)}
+                        placeholder="12-digit UTR number"
+                        className="w-full px-3 py-2 rounded-xl bg-white border border-slate-400 text-xs font-bold text-slate-950"
+                      />
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Save / Cancel Actions */}
+              <div className="flex flex-col sm:flex-row items-center justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    hydrateEditForm(registration);
+                    setIsEditing(false);
+                  }}
+                  className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold border border-slate-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingEdit}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white font-display font-bold border border-slate-900 shadow-sm"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{isSavingEdit ? 'Saving to Database...' : 'Save Changes'}</span>
+                </button>
+              </div>
+            </form>
+          ) : (
+            <>
+              {verifiedNotice && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-400 text-emerald-950 text-xs font-mono font-bold">
+                  ✓ {verifiedNotice}
+                </div>
+              )}
+
+              {/* 3-DAY FESTIVAL ITINERARY BREAKDOWN */}
           <div className="p-3.5 sm:p-5 rounded-2xl bg-gradient-to-br from-[#F6F7F9] to-white border-[1.5px] border-slate-900 space-y-3">
             <div className="flex items-center justify-between flex-wrap gap-1.5">
               <span className="font-mono text-[11px] sm:text-xs font-black uppercase text-[#2B59FF] flex items-center gap-1.5">
@@ -692,6 +1319,8 @@ export const RegistrationDetailModal: React.FC<RegistrationDetailModalProps> = (
                 <span>Delete Registration Record</span>
               </button>
             </div>
+          )}
+            </>
           )}
 
         </div>

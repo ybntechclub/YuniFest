@@ -150,6 +150,31 @@ export type ParticipationFilterMode =
   | '2_events'
   | '3_events';
 
+export interface RegistrationUpdateInput {
+  full_name?: string;
+  email?: string;
+  mobile?: string;
+  student_id_number?: string;
+  participant_type?: ParticipantType;
+  institution_name?: string;
+  institution_location?: string | null;
+  department?: string | null;
+  course?: string;
+  academic_year?: string;
+  semester?: string | null;
+  participation_category?: string | null;
+  team_name?: string | null;
+  team_details?: string | null;
+  day_1_event_id?: string | null;
+  day_2_event_id?: string | null;
+  day_3_event_id?: string | null;
+  event_specific_data?: Record<string, any>;
+  registration_status?: RegistrationStatus;
+  payment_method?: 'upi' | 'cash';
+  amount_inr?: number;
+  transaction_id?: string | null;
+}
+
 function isPassOnlyEventIdentifier(val?: string | null): boolean {
   if (!val) return false;
   const norm = String(val).trim().toLowerCase();
@@ -993,7 +1018,10 @@ class RegistrationStore {
 
   // Update registration status (Admin)
   async updateRegistrationStatus(regId: string, status: RegistrationStatus): Promise<boolean> {
-    const reg = this.registrations.find(r => r.id === regId || r.registration_code === regId);
+    const key = (regId || '').trim();
+    const reg = this.registrations.find(
+      (r) => r.id === key || r.registration_code?.toLowerCase() === key.toLowerCase()
+    );
     if (!reg) return false;
 
     reg.registration_status = status;
@@ -1020,16 +1048,326 @@ class RegistrationStore {
           updatePayload.payment_verified_at = reg.payment_verified_at;
           updatePayload.payment_verified_by = reg.payment_verified_by;
         }
-        await supabase
-          .from('registrations')
-          .update(updatePayload)
-          .or(`id.eq.${regId},registration_code.eq.${regId}`);
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reg.id);
+        const query = supabase.from('registrations').update(updatePayload);
+        if (isUuid) {
+          await query.eq('id', reg.id);
+        } else {
+          await query.eq('registration_code', reg.registration_code);
+        }
       } catch (err) {
         console.warn('Supabase update status failed:', err);
       }
     }
 
     return true;
+  }
+
+  // Exact lookup by registration_code (or UUID id) for Admin Code Edit
+  async findRegistrationByCode(codeOrId: string): Promise<RegistrationRecord | null> {
+    const key = (codeOrId || '').trim();
+    if (!key) return null;
+    const lower = key.toLowerCase();
+
+    let match = this.registrations.find(
+      (r) => r.registration_code?.toLowerCase() === lower || r.id.toLowerCase() === lower
+    );
+
+    if (!match && isSupabaseConfigured) {
+      const latest = await this.getRegistrations();
+      match = latest.find(
+        (r) => r.registration_code?.toLowerCase() === lower || r.id.toLowerCase() === lower
+      );
+    }
+
+    return match || null;
+  }
+
+  // Full registration data update (Admin Edit by Registration Code / Modal)
+  async updateRegistrationDetails(
+    regIdOrCode: string,
+    updates: RegistrationUpdateInput
+  ): Promise<{ success: boolean; data?: RegistrationRecord; error?: string }> {
+    const key = (regIdOrCode || '').trim();
+    if (!key) {
+      return { success: false, error: 'Missing registration ID or registration code.' };
+    }
+
+    const existing = await this.findRegistrationByCode(key);
+    if (!existing) {
+      return { success: false, error: `Registration "${key}" was not found.` };
+    }
+
+    const nextFullName = (updates.full_name ?? existing.full_name ?? '').trim();
+    if (!nextFullName) {
+      return { success: false, error: 'Full name cannot be empty.' };
+    }
+
+    const nextEmail = (updates.email ?? existing.email ?? '').trim();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
+      return { success: false, error: 'Please provide a valid email address.' };
+    }
+
+    const cleanMobile = (updates.mobile ?? existing.mobile ?? '').replace(/\D/g, '');
+    if (cleanMobile.length !== 10) {
+      return {
+        success: false,
+        error: `Mobile number must be exactly 10 digits (received ${cleanMobile.length} digits).`,
+      };
+    }
+
+    const nextStudentId = (updates.student_id_number ?? existing.student_id_number ?? '').trim();
+    if (!nextStudentId) {
+      return { success: false, error: 'Student ID / Roll Number cannot be empty.' };
+    }
+
+    const nextParticipantType = updates.participant_type ?? existing.participant_type;
+    const nextPaymentMethod = updates.payment_method ?? existing.payment_method ?? 'upi';
+    const nextAmount =
+      updates.amount_inr !== undefined
+        ? Number(updates.amount_inr)
+        : Number(existing.amount_inr || (nextParticipantType === 'ybn_student' ? 399 : 499));
+    if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
+      return { success: false, error: 'Fee amount must be a positive number.' };
+    }
+
+    let nextUtr: string | undefined = existing.transaction_id;
+    if (nextPaymentMethod === 'cash') {
+      nextUtr = undefined;
+    } else if (updates.transaction_id !== undefined) {
+      const cleanUtr = (updates.transaction_id || '').trim();
+      nextUtr = cleanUtr || undefined;
+    }
+
+    // Duplicate UTR check only when non-empty UTR changed
+    const prevUtr = (existing.transaction_id || '').trim();
+    if (nextPaymentMethod === 'upi' && nextUtr && nextUtr !== prevUtr) {
+      const dupLocal = this.registrations.some(
+        (r) =>
+          r.id !== existing.id &&
+          r.registration_code !== existing.registration_code &&
+          r.transaction_id?.trim().toLowerCase() === nextUtr!.toLowerCase()
+      );
+      if (dupLocal) {
+        return {
+          success: false,
+          error: `UTR "${nextUtr}" is already assigned to another registration.`,
+        };
+      }
+      if (isSupabaseConfigured) {
+        try {
+          const { data: dupRows } = await supabase
+            .from('registrations')
+            .select('id, registration_code')
+            .ilike('transaction_id', nextUtr)
+            .limit(5);
+          const hasOther = (dupRows || []).some(
+            (row: any) =>
+              row.id !== existing.id && row.registration_code !== existing.registration_code
+          );
+          if (hasOther) {
+            return {
+              success: false,
+              error: `UTR "${nextUtr}" already exists in Supabase for another student.`,
+            };
+          }
+        } catch (err) {
+          console.warn('UTR check note during edit:', err);
+        }
+      }
+    }
+
+    // Resolve Day 1, Day 2, Day 3 Event selections
+    const currentSummary = extractRegistrationEvents(existing, this.events);
+    const resolveDay = (
+      explicitValue: string | null | undefined,
+      fallbackId?: string
+    ): { id: string; name: string; slug: string } | null => {
+      if (explicitValue === null || explicitValue === '') return null;
+      const targetId = explicitValue !== undefined ? explicitValue : fallbackId;
+      if (!targetId || isPassOnlyEventIdentifier(targetId)) return null;
+      const ev = this.getEventBySlugOrId(targetId);
+      if (!ev) return null;
+      return { id: ev.id, name: ev.name, slug: ev.slug };
+    };
+
+    const day1Obj = resolveDay(updates.day_1_event_id, currentSummary.day1Event?.id);
+    const day2Obj = resolveDay(updates.day_2_event_id, currentSummary.day2Event?.id);
+    const day3Obj = resolveDay(updates.day_3_event_id, currentSummary.day3Event?.id);
+
+    const nextSelectedByDay = {
+      day_1: day1Obj,
+      day_2: day2Obj,
+      day_3: day3Obj,
+    };
+
+    const nextPrimaryEventId = day1Obj?.id || day2Obj?.id || day3Obj?.id || 'fest-3day-pass';
+    const daySummaryLabels: string[] = [];
+    if (day1Obj) daySummaryLabels.push(`Day 1: ${day1Obj.name}`);
+    if (day2Obj) daySummaryLabels.push(`Day 2: ${day2Obj.name}`);
+    if (day3Obj) daySummaryLabels.push(`Day 3: ${day3Obj.name}`);
+    const nextEventName =
+      daySummaryLabels.length > 0 ? daySummaryLabels.join(' • ') : 'YUNIFEST 2026 Three-Day Pass';
+
+    const nextStatus = updates.registration_status ?? existing.registration_status;
+    let nextCode = existing.registration_code;
+    let nextVerifiedAt = existing.payment_verified_at;
+    let nextVerifiedBy = existing.payment_verified_by;
+    if (nextStatus === 'confirmed') {
+      if (!nextCode || nextCode.startsWith('PENDING-')) {
+        nextCode = generateRegistrationCode();
+      }
+      nextVerifiedAt = nextVerifiedAt || new Date().toISOString();
+      nextVerifiedBy = nextVerifiedBy || 'Admin Panel Edit';
+    }
+
+    const mergedSpecificData: Record<string, any> = {
+      ...(existing.event_specific_data || {}),
+      ...(updates.event_specific_data || {}),
+      selectedEventsByDay: nextSelectedByDay,
+    };
+
+    const nextTeamName =
+      updates.team_name !== undefined
+        ? (updates.team_name || '').trim() || undefined
+        : existing.team_name;
+    const nextTeamDetails =
+      updates.team_details !== undefined
+        ? (updates.team_details || '').trim() || undefined
+        : existing.team_details;
+    const nextCategory =
+      updates.participation_category !== undefined
+        ? (updates.participation_category || '').trim() || undefined
+        : existing.participation_category;
+
+    const nowIso = new Date().toISOString();
+    const updatedRecord: RegistrationRecord = {
+      ...existing,
+      registration_code: nextCode,
+      event_id: nextPrimaryEventId,
+      event_name: nextEventName,
+      participant_type: nextParticipantType,
+      full_name: nextFullName,
+      email: nextEmail,
+      mobile: cleanMobile,
+      institution_name: (
+        updates.institution_name ??
+        existing.institution_name ??
+        (nextParticipantType === 'ybn_student' ? 'YBN University, Ranchi' : '')
+      ).trim(),
+      institution_location:
+        updates.institution_location !== undefined
+          ? updates.institution_location || undefined
+          : existing.institution_location,
+      department:
+        updates.department !== undefined
+          ? (updates.department || '').trim() || undefined
+          : existing.department,
+      course: (updates.course ?? existing.course ?? '').trim(),
+      academic_year: (updates.academic_year ?? existing.academic_year ?? '1st Year').trim(),
+      semester:
+        updates.semester !== undefined ? updates.semester || undefined : existing.semester,
+      student_id_number: nextStudentId,
+      participation_category: nextCategory,
+      team_name: nextTeamName,
+      team_details: nextTeamDetails,
+      day_1_event_id: day1Obj?.id || undefined,
+      day_2_event_id: day2Obj?.id || undefined,
+      day_3_event_id: day3Obj?.id || undefined,
+      selected_events_by_day: nextSelectedByDay,
+      ramp_walk_theme: mergedSpecificData.rampWalkTheme || existing.ramp_walk_theme,
+      iks_presentation_format: mergedSpecificData.iksFormat || existing.iks_presentation_format,
+      face_art_category: mergedSpecificData.faceArtCategory || existing.face_art_category,
+      event_specific_data: mergedSpecificData,
+      registration_status: nextStatus,
+      amount_inr: nextAmount,
+      payment_method: nextPaymentMethod,
+      transaction_id: nextUtr,
+      payment_verified_at: nextVerifiedAt,
+      payment_verified_by: nextVerifiedBy,
+      updated_at: nowIso,
+    };
+
+    if (isSupabaseConfigured) {
+      try {
+        const dbPayload: Record<string, any> = {
+          registration_code: updatedRecord.registration_code,
+          event_id: nextPrimaryEventId,
+          participant_type: updatedRecord.participant_type,
+          full_name: updatedRecord.full_name,
+          email: updatedRecord.email,
+          mobile: updatedRecord.mobile,
+          institution_name: updatedRecord.institution_name,
+          institution_location: updatedRecord.institution_location || null,
+          department: updatedRecord.department || null,
+          course: updatedRecord.course,
+          academic_year: updatedRecord.academic_year,
+          semester: updatedRecord.semester || null,
+          student_id_number: updatedRecord.student_id_number,
+          participation_category: updatedRecord.participation_category || null,
+          team_name: updatedRecord.team_name || null,
+          team_details: updatedRecord.team_details || null,
+          day_1_event_id: day1Obj?.id || null,
+          day_2_event_id: day2Obj?.id || null,
+          day_3_event_id: day3Obj?.id || null,
+          selected_events_by_day: nextSelectedByDay,
+          ramp_walk_theme: updatedRecord.ramp_walk_theme || null,
+          iks_presentation_format: updatedRecord.iks_presentation_format || null,
+          face_art_category: updatedRecord.face_art_category || null,
+          event_specific_data: mergedSpecificData,
+          registration_status: updatedRecord.registration_status,
+          amount_inr: updatedRecord.amount_inr,
+          payment_method: updatedRecord.payment_method,
+          transaction_id: nextPaymentMethod === 'cash' ? null : nextUtr || null,
+          payment_verified_at: updatedRecord.payment_verified_at || null,
+          payment_verified_by: updatedRecord.payment_verified_by || null,
+          updated_at: nowIso,
+        };
+
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          existing.id
+        );
+        const query = supabase.from('registrations').update(dbPayload);
+        const { data, error } = isUuid
+          ? await query.eq('id', existing.id).select()
+          : await query.eq('registration_code', existing.registration_code).select();
+
+        if (error) {
+          console.error('Supabase updateRegistrationDetails error:', error);
+          if (error.code === '23505') {
+            return {
+              success: false,
+              error: `Duplicate conflict in database: ${error.message}`,
+            };
+          }
+          return {
+            success: false,
+            error: `Failed to update in Supabase: ${error.message}`,
+          };
+        }
+
+        if (!data || data.length === 0) {
+          return {
+            success: false,
+            error:
+              'Database update affected 0 rows. Run supabase/fix_supabase_permissions.sql in Supabase Dashboard if UPDATE RLS is blocked.',
+          };
+        }
+      } catch (err: any) {
+        return {
+          success: false,
+          error: err?.message || 'Network error updating registration in Supabase.',
+        };
+      }
+    }
+
+    // Commit to memory & localStorage
+    this.registrations = this.registrations.map((r) =>
+      r.id === existing.id || r.registration_code === existing.registration_code ? updatedRecord : r
+    );
+    this.saveRegistrations();
+
+    return { success: true, data: updatedRecord };
   }
 
   // Persist email delivery status ('sent' / 'failed') locally and in Supabase
