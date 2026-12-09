@@ -1,9 +1,14 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { EventItem, EventDay, EligibilityType } from '../../types/database';
-import { registrationStore } from '../../lib/registrationStore';
+import {
+  registrationStore,
+  RegistrationModeConfig,
+  DEFAULT_REGISTRATION_MODE_CONFIG,
+  resolveRegistrationRules,
+} from '../../lib/registrationStore';
 import { 
   Edit3, ToggleLeft, ToggleRight, Check, X, Users, Calendar, 
-  MapPin, ShieldAlert, Sparkles, AlertCircle 
+  MapPin, ShieldAlert, Sparkles, AlertCircle, Banknote, QrCode, Lock, RotateCcw
 } from 'lucide-react';
 
 interface EventManagementTabProps {
@@ -18,10 +23,63 @@ export const EventManagementTab: React.FC<EventManagementTabProps> = ({ events, 
   const [isSaving, setIsSaving] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  // Site-wide registration mode config (Pass Only Cash / Pass Only Online / Full Close / Normal)
+  const [regModeConfig, setRegModeConfig] = useState<RegistrationModeConfig>(() =>
+    registrationStore.getRegistrationModeConfig()
+  );
+  const [isSavingMode, setIsSavingMode] = useState(false);
+  const [modeNotice, setModeNotice] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
+
+  useEffect(() => {
+    registrationStore.fetchRegistrationModeConfig().then((cfg) => {
+      setRegModeConfig(cfg);
+    });
+  }, []);
+
   // Sync with prop updates
-  React.useEffect(() => {
+  useEffect(() => {
     setLocalEvents(events);
   }, [events]);
+
+  const applyModeConfigUpdate = async (nextConfig: RegistrationModeConfig) => {
+    setRegModeConfig(nextConfig);
+    setIsSavingMode(true);
+    setModeNotice(null);
+    const res = await registrationStore.updateRegistrationModeConfig(nextConfig);
+    setIsSavingMode(false);
+
+    const rules = resolveRegistrationRules(nextConfig);
+    const activeLabel = rules.isClosed
+      ? 'Full Registration CLOSED'
+      : nextConfig.passOnlyCash && nextConfig.passOnlyOnline
+      ? 'Pass Only (No Events) — Cash & Online Both Enabled'
+      : nextConfig.passOnlyCash
+      ? 'Pass Only (No Events) — Cash Mode (PIN) Only'
+      : nextConfig.passOnlyOnline
+      ? 'Pass Only (No Events) — Online UPI Only'
+      : 'Normal Full Site Mode (All 4 Steps + Events + Cash & Online)';
+
+    if (res.cloudSynced) {
+      setModeNotice({ type: 'ok', text: `Active Mode: ${activeLabel} — synced live to Supabase.` });
+    } else if (res.error) {
+      setModeNotice({ type: 'warn', text: `Updated locally (${activeLabel}), Supabase sync warning: ${res.error}` });
+    } else {
+      setModeNotice({ type: 'ok', text: `Active Mode: ${activeLabel}.` });
+    }
+  };
+
+  const handleToggleModeKey = (key: 'passOnlyCash' | 'passOnlyOnline' | 'registrationClosed') => {
+    const nextValue = !regModeConfig[key];
+    const nextConfig: RegistrationModeConfig = {
+      ...regModeConfig,
+      [key]: nextValue,
+    };
+    void applyModeConfigUpdate(nextConfig);
+  };
+
+  const handleResetNormalMode = () => {
+    void applyModeConfigUpdate({ ...DEFAULT_REGISTRATION_MODE_CONFIG });
+  };
 
   // Form states for modal
   const [name, setName] = useState('');
@@ -106,8 +164,193 @@ export const EventManagementTab: React.FC<EventManagementTabProps> = ({ events, 
     }, 800);
   };
 
+  const activeModeRules = resolveRegistrationRules(regModeConfig);
+  const anyModeActive =
+    regModeConfig.passOnlyCash || regModeConfig.passOnlyOnline || regModeConfig.registrationClosed;
+
   return (
     <div className="space-y-6 text-slate-950">
+      {/* Global Registration Mode Config Card (3 Admin Toggles) */}
+      <div className="p-6 sm:p-8 rounded-[32px] bg-white border-[1.5px] border-slate-900 shadow-solid-pop space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-200">
+          <div>
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#FEF08A] border border-slate-900 text-[10px] font-mono font-black uppercase tracking-wider text-slate-950 mb-2">
+              <Sparkles className="w-3.5 h-3.5 text-[#2B59FF]" />
+              <span>Global Website Registration Mode</span>
+            </div>
+            <h3 className="font-headline font-black text-xl sm:text-2xl text-slate-950 uppercase">
+              Pass-Only Cash / Pass-Only Online / Close Registration
+            </h3>
+            <p className="text-xs text-slate-600 mt-1 font-display">
+              Toggle any of the 3 options below. If <strong>all 3 are OFF</strong>, the website runs in normal full mode (Events + Cash + Online UPI).
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <span
+              className={`px-3 py-1.5 rounded-full font-mono text-[11px] font-bold border ${
+                activeModeRules.isClosed
+                  ? 'bg-red-100 text-red-900 border-red-400'
+                  : activeModeRules.isPassOnly
+                  ? 'bg-blue-50 text-[#2B59FF] border-blue-300'
+                  : 'bg-emerald-100 text-emerald-900 border-emerald-400'
+              }`}
+            >
+              {activeModeRules.isClosed
+                ? 'STATUS: FULL REGISTRATION CLOSED'
+                : regModeConfig.passOnlyCash && regModeConfig.passOnlyOnline
+                ? 'STATUS: PASS ONLY (CASH + ONLINE)'
+                : regModeConfig.passOnlyCash
+                ? 'STATUS: PASS ONLY BY CASH'
+                : regModeConfig.passOnlyOnline
+                ? 'STATUS: PASS ONLY BY ONLINE'
+                : 'STATUS: NORMAL FULL SITE'}
+            </span>
+
+            {anyModeActive && (
+              <button
+                type="button"
+                disabled={isSavingMode}
+                onClick={handleResetNormalMode}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-slate-950 hover:bg-slate-800 text-[#CCFF00] font-mono text-[11px] font-bold transition-colors"
+              >
+                <RotateCcw className="w-3 h-3" />
+                <span>Turn All OFF (Normal Site)</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* 3 Independent Toggle Switches */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {/* Option 1: Pass Only by Cash */}
+          <button
+            type="button"
+            disabled={isSavingMode}
+            onClick={() => handleToggleModeKey('passOnlyCash')}
+            className={`p-5 rounded-2xl border-[1.5px] text-left transition-all flex flex-col justify-between gap-4 ${
+              regModeConfig.passOnlyCash
+                ? 'bg-emerald-50 border-slate-950 shadow-sm ring-2 ring-emerald-500/30'
+                : 'bg-[#F6F7F9] border-slate-300 hover:border-slate-900'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="w-10 h-10 rounded-xl bg-white border border-slate-900 flex items-center justify-center text-emerald-700 shrink-0">
+                <Banknote className="w-5 h-5" />
+              </div>
+              {regModeConfig.passOnlyCash ? (
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-black text-emerald-800">
+                  <ToggleRight className="w-6 h-6 text-emerald-600" />
+                  <span>ON</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-slate-500">
+                  <ToggleLeft className="w-6 h-6 text-slate-400" />
+                  <span>OFF</span>
+                </span>
+              )}
+            </div>
+            <div>
+              <div className="font-headline font-bold text-sm text-slate-950">
+                1. Pass Only by Cash
+              </div>
+              <p className="text-[11px] text-slate-600 font-display mt-1 leading-relaxed">
+                No event selection step. Students fill Affiliation + Profile and pay directly at Cash Counter using Cash Mode PIN.
+              </p>
+            </div>
+          </button>
+
+          {/* Option 2: Pass Only by Online */}
+          <button
+            type="button"
+            disabled={isSavingMode}
+            onClick={() => handleToggleModeKey('passOnlyOnline')}
+            className={`p-5 rounded-2xl border-[1.5px] text-left transition-all flex flex-col justify-between gap-4 ${
+              regModeConfig.passOnlyOnline
+                ? 'bg-blue-50 border-slate-950 shadow-sm ring-2 ring-[#2B59FF]/30'
+                : 'bg-[#F6F7F9] border-slate-300 hover:border-slate-900'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="w-10 h-10 rounded-xl bg-white border border-slate-900 flex items-center justify-center text-[#2B59FF] shrink-0">
+                <QrCode className="w-5 h-5" />
+              </div>
+              {regModeConfig.passOnlyOnline ? (
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-black text-[#2B59FF]">
+                  <ToggleRight className="w-6 h-6 text-[#2B59FF]" />
+                  <span>ON</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-slate-500">
+                  <ToggleLeft className="w-6 h-6 text-slate-400" />
+                  <span>OFF</span>
+                </span>
+              )}
+            </div>
+            <div>
+              <div className="font-headline font-bold text-sm text-slate-950">
+                2. Pass Only by Online
+              </div>
+              <p className="text-[11px] text-slate-600 font-display mt-1 leading-relaxed">
+                No event selection step. Students fill Affiliation + Profile and pay directly via Official UPI QR, 12-digit UTR &amp; screenshot.
+              </p>
+            </div>
+          </button>
+
+          {/* Option 3: Full Registration Close */}
+          <button
+            type="button"
+            disabled={isSavingMode}
+            onClick={() => handleToggleModeKey('registrationClosed')}
+            className={`p-5 rounded-2xl border-[1.5px] text-left transition-all flex flex-col justify-between gap-4 ${
+              regModeConfig.registrationClosed
+                ? 'bg-red-50 border-red-600 shadow-sm ring-2 ring-red-500/30'
+                : 'bg-[#F6F7F9] border-slate-300 hover:border-slate-900'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="w-10 h-10 rounded-xl bg-white border border-slate-900 flex items-center justify-center text-red-600 shrink-0">
+                <Lock className="w-5 h-5" />
+              </div>
+              {regModeConfig.registrationClosed ? (
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-black text-red-700">
+                  <ToggleRight className="w-6 h-6 text-red-600" />
+                  <span>ON</span>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-slate-500">
+                  <ToggleLeft className="w-6 h-6 text-slate-400" />
+                  <span>OFF</span>
+                </span>
+              )}
+            </div>
+            <div>
+              <div className="font-headline font-bold text-sm text-slate-950">
+                3. Full Registration Close
+              </div>
+              <p className="text-[11px] text-slate-600 font-display mt-1 leading-relaxed">
+                Stops all new registrations (both Cash &amp; Online) across the website and displays a Registration Closed notice.
+              </p>
+            </div>
+          </button>
+        </div>
+
+        {modeNotice && (
+          <div
+            className={`p-3 rounded-xl border text-xs font-mono font-bold flex items-center justify-between gap-2 ${
+              modeNotice.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-300 text-emerald-950'
+                : 'bg-amber-50 border-amber-300 text-amber-950'
+            }`}
+          >
+            <span>{modeNotice.text}</span>
+            <button type="button" onClick={() => setModeNotice(null)} className="shrink-0">
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h3 className="font-headline font-black text-slate-950 text-2xl uppercase">

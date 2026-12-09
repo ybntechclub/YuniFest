@@ -8,6 +8,7 @@ interface RegistrationProgressBarProps {
   onStepClick?: (step: RegistrationStep) => void;
   participantTypeLabel?: string;
   selectedEventsCount?: number;
+  isPassOnlyMode?: boolean;
 }
 
 export const RegistrationProgressBar: React.FC<RegistrationProgressBarProps> = ({
@@ -15,47 +16,75 @@ export const RegistrationProgressBar: React.FC<RegistrationProgressBarProps> = (
   onStepClick,
   participantTypeLabel,
   selectedEventsCount = 0,
+  isPassOnlyMode = false,
 }) => {
-  const steps = [
-    {
-      num: 1 as RegistrationStep,
-      id: 'affiliation',
-      title: 'AFFILIATION',
-      subtitle: participantTypeLabel || 'YBN vs Outside',
-      icon: ShieldCheck,
-    },
-    {
-      num: 2 as RegistrationStep,
-      id: 'profile',
-      title: 'PARTICIPANT PROFILE',
-      subtitle: 'Personal & Student Details',
-      icon: UserCheck,
-    },
-    {
-      num: 3 as RegistrationStep,
-      id: 'events',
-      title: '3-DAY SELECTION',
-      subtitle: selectedEventsCount > 0 ? `${selectedEventsCount} Selected (1/Day)` : 'Day 1 • Day 2 • Day 3',
-      icon: CalendarCheck,
-    },
-    {
-      num: 4 as RegistrationStep,
-      id: 'pass',
-      title: 'PASS & PAYMENT',
-      subtitle: 'Pay Once • VIP Pass',
-      icon: CreditCard,
-    },
-  ];
+  const steps = isPassOnlyMode
+    ? [
+        {
+          num: 1 as RegistrationStep,
+          id: 'affiliation',
+          title: 'AFFILIATION',
+          subtitle: participantTypeLabel || 'YBN vs Outside',
+          icon: ShieldCheck,
+        },
+        {
+          num: 2 as RegistrationStep,
+          id: 'profile',
+          title: 'PARTICIPANT PROFILE',
+          subtitle: 'Personal & Student Details',
+          icon: UserCheck,
+        },
+        {
+          num: 3 as RegistrationStep,
+          id: 'pass',
+          title: 'PASS & PAYMENT',
+          subtitle: 'Pass Only • Quick Entry',
+          icon: CreditCard,
+        },
+      ]
+    : [
+        {
+          num: 1 as RegistrationStep,
+          id: 'affiliation',
+          title: 'AFFILIATION',
+          subtitle: participantTypeLabel || 'YBN vs Outside',
+          icon: ShieldCheck,
+        },
+        {
+          num: 2 as RegistrationStep,
+          id: 'profile',
+          title: 'PARTICIPANT PROFILE',
+          subtitle: 'Personal & Student Details',
+          icon: UserCheck,
+        },
+        {
+          num: 3 as RegistrationStep,
+          id: 'events',
+          title: '3-DAY SELECTION',
+          subtitle: selectedEventsCount > 0 ? `${selectedEventsCount} Selected (1/Day)` : 'Day 1 • Day 2 • Day 3',
+          icon: CalendarCheck,
+        },
+        {
+          num: 4 as RegistrationStep,
+          id: 'pass',
+          title: 'PASS & PAYMENT',
+          subtitle: 'Pay Once • VIP Pass',
+          icon: CreditCard,
+        },
+      ];
+
+  const totalSteps = steps.length;
+  const activeStepIndex = Math.min(currentStep, totalSteps);
 
   return (
     <div className="w-full max-w-4xl mx-auto mb-8 sm:mb-10 px-2 sm:px-4">
       {/* Mobile Top Indicator */}
       <div className="sm:hidden flex items-center justify-between mb-3 px-1">
         <span className="font-mono text-xs font-bold uppercase tracking-wider text-slate-700">
-          STEP {currentStep} OF 4: <strong className="text-slate-950">{steps[currentStep - 1].title}</strong>
+          STEP {activeStepIndex} OF {totalSteps}: <strong className="text-slate-950">{steps[activeStepIndex - 1].title}</strong>
         </span>
         <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#FEF08A] text-slate-950 border border-slate-900">
-          {Math.round((currentStep / 4) * 100)}% COMPLETE
+          {Math.round((activeStepIndex / totalSteps) * 100)}% COMPLETE
         </span>
       </div>
 
@@ -65,12 +94,12 @@ export const RegistrationProgressBar: React.FC<RegistrationProgressBarProps> = (
         <div className="hidden sm:block absolute top-6 left-12 right-12 h-1 bg-slate-200 z-0 border-y border-slate-300">
           <div
             className="h-full bg-slate-950 transition-all duration-500 ease-out"
-            style={{ width: `${((currentStep - 1) / (steps.length - 1)) * 100}%` }}
+            style={{ width: `${((activeStepIndex - 1) / (totalSteps - 1)) * 100}%` }}
           />
         </div>
 
         {/* Steps Grid */}
-        <div className="grid grid-cols-4 gap-2 sm:gap-4 relative z-10">
+        <div className={`grid gap-2 sm:gap-4 relative z-10 ${isPassOnlyMode ? 'grid-cols-3' : 'grid-cols-4'}`}>
           {steps.map((step) => {
             const isCompleted = currentStep > step.num;
             const isCurrent = currentStep === step.num;

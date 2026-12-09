@@ -13,6 +13,9 @@ import {
 interface PaymentStepProps {
   participantType: ParticipantType;
   selectedEvent: EventItem;
+  allowCash?: boolean;
+  allowOnline?: boolean;
+  stepNumber?: number;
   formData: {
     fullName: string;
     email: string;
@@ -38,6 +41,9 @@ interface PaymentStepProps {
 export const PaymentStep: React.FC<PaymentStepProps> = ({
   participantType,
   selectedEvent,
+  allowCash = true,
+  allowOnline = true,
+  stepNumber,
   formData,
   onBack,
   onSuccess,
@@ -64,7 +70,7 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
   const beneficiaryName = "CONFERENCE AND SEMINAR YBN UNIVERSITY";
   const partnerBank = "Federal Bank";
 
-  const [paymentMode, setPaymentMode] = useState<'upi' | 'cash'>('upi');
+  const [paymentMode, setPaymentMode] = useState<'upi' | 'cash'>(allowOnline ? 'upi' : 'cash');
   const [cashAmount, setCashAmount] = useState<string>(String(amount));
   const [cashPin, setCashPin] = useState('');
   const [showCashPin, setShowCashPin] = useState(false);
@@ -78,7 +84,17 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  React.useEffect(() => {
+    if (!allowOnline && allowCash && paymentMode !== 'cash') {
+      setPaymentMode('cash');
+    } else if (allowOnline && !allowCash && paymentMode !== 'upi') {
+      setPaymentMode('upi');
+    }
+  }, [allowOnline, allowCash, paymentMode]);
+
   const handlePaymentModeSwitch = (mode: 'upi' | 'cash') => {
+    if (mode === 'upi' && !allowOnline) return;
+    if (mode === 'cash' && !allowCash) return;
     setPaymentMode(mode);
     setError(null);
   };
@@ -213,6 +229,10 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
     };
 
     if (paymentMode === 'cash') {
+      if (!allowCash) {
+        setError("Cash Mode is currently disabled. Please use Online UPI payment.");
+        return;
+      }
       const parsedCashAmount = Number(cashAmount);
       if (!Number.isFinite(parsedCashAmount) || parsedCashAmount <= 0) {
         setError("Please enter a valid cash amount in INR.");
@@ -263,6 +283,11 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
         setError(err.message || "An unexpected error occurred while processing cash payment.");
         setIsSubmitting(false);
       }
+      return;
+    }
+
+    if (!allowOnline) {
+      setError("Online UPI payment is currently closed. Please use Cash Mode with PIN.");
       return;
     }
 
@@ -341,7 +366,7 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-6 mb-8 border-b-[1.5px] border-slate-900/10 gap-4">
         <div>
           <span className="font-mono text-xs uppercase font-bold tracking-widest text-[#2B59FF]">
-            [ STEP 03 // PAYMENT &amp; VERIFICATION ]
+            [ STEP 0{stepNumber || 4} // PAYMENT &amp; VERIFICATION ]
           </span>
           <h2 className="font-headline font-black text-2xl sm:text-3xl text-slate-950 mt-1">
             Registration Fee Payment
@@ -394,75 +419,86 @@ export const PaymentStep: React.FC<PaymentStepProps> = ({
         </div>
       </div>
 
-      {/* Payment Mode Selector (Default: Online Payment; click Cash Mode to open Cash Panel) */}
-      <div className="mb-8">
-        <span className="block text-[11px] font-mono font-bold uppercase tracking-wider text-slate-600 mb-2">
-          Select Payment Mode
-        </span>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <button
-            type="button"
-            onClick={() => handlePaymentModeSwitch('upi')}
-            className={`flex items-center gap-3 p-4 rounded-2xl border-[1.5px] text-left transition-all ${
-              paymentMode === 'upi'
-                ? 'bg-slate-950 text-white border-slate-950 shadow-solid-pop'
-                : 'bg-[#F6F7F9] text-slate-800 border-slate-300 hover:border-slate-900'
-            }`}
-          >
-            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
-              paymentMode === 'upi'
-                ? 'bg-[#2B59FF] text-white border-blue-400'
-                : 'bg-white text-slate-700 border-slate-300'
-            }`}>
-              <QrCode className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-headline font-bold text-sm flex items-center gap-2">
-                <span>Online Payment (UPI)</span>
-                {paymentMode === 'upi' && (
-                  <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#CCFF00] text-slate-950 font-black">
-                    ACTIVE
-                  </span>
-                )}
+      {/* Payment Mode Selector: Both buttons when both allowed, single-mode badge when locked by Admin */}
+      {allowOnline && allowCash ? (
+        <div className="mb-8">
+          <span className="block text-[11px] font-mono font-bold uppercase tracking-wider text-slate-600 mb-2">
+            Select Payment Mode
+          </span>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => handlePaymentModeSwitch('upi')}
+              className={`flex items-center gap-3 p-4 rounded-2xl border-[1.5px] text-left transition-all ${
+                paymentMode === 'upi'
+                  ? 'bg-slate-950 text-white border-slate-950 shadow-solid-pop'
+                  : 'bg-[#F6F7F9] text-slate-800 border-slate-300 hover:border-slate-900'
+              }`}
+            >
+              <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                paymentMode === 'upi'
+                  ? 'bg-[#2B59FF] text-white border-blue-400'
+                  : 'bg-white text-slate-700 border-slate-300'
+              }`}>
+                <QrCode className="w-5 h-5" />
               </div>
-              <p className={`font-mono text-[11px] truncate ${paymentMode === 'upi' ? 'text-slate-300' : 'text-slate-500'}`}>
-                Scan QR &amp; submit 12-digit UTR
-              </p>
-            </div>
-          </button>
+              <div className="min-w-0">
+                <div className="font-headline font-bold text-sm flex items-center gap-2">
+                  <span>Online Payment (UPI)</span>
+                  {paymentMode === 'upi' && (
+                    <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#CCFF00] text-slate-950 font-black">
+                      ACTIVE
+                    </span>
+                  )}
+                </div>
+                <p className={`font-mono text-[11px] truncate ${paymentMode === 'upi' ? 'text-slate-300' : 'text-slate-500'}`}>
+                  Scan QR &amp; submit 12-digit UTR
+                </p>
+              </div>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => handlePaymentModeSwitch('cash')}
-            className={`flex items-center gap-3 p-4 rounded-2xl border-[1.5px] text-left transition-all ${
-              paymentMode === 'cash'
-                ? 'bg-slate-950 text-white border-slate-950 shadow-solid-pop'
-                : 'bg-[#F6F7F9] text-slate-800 border-slate-300 hover:border-slate-900'
-            }`}
-          >
-            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
-              paymentMode === 'cash'
-                ? 'bg-emerald-500 text-slate-950 border-emerald-300'
-                : 'bg-white text-emerald-700 border-slate-300'
-            }`}>
-              <Banknote className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="font-headline font-bold text-sm flex items-center gap-2">
-                <span>Cash Mode</span>
-                {paymentMode === 'cash' && (
-                  <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#CCFF00] text-slate-950 font-black">
-                    OPEN
-                  </span>
-                )}
+            <button
+              type="button"
+              onClick={() => handlePaymentModeSwitch('cash')}
+              className={`flex items-center gap-3 p-4 rounded-2xl border-[1.5px] text-left transition-all ${
+                paymentMode === 'cash'
+                  ? 'bg-slate-950 text-white border-slate-950 shadow-solid-pop'
+                  : 'bg-[#F6F7F9] text-slate-800 border-slate-300 hover:border-slate-900'
+              }`}
+            >
+              <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                paymentMode === 'cash'
+                  ? 'bg-emerald-500 text-slate-950 border-emerald-300'
+                  : 'bg-white text-emerald-700 border-slate-300'
+              }`}>
+                <Banknote className="w-5 h-5" />
               </div>
-              <p className={`font-mono text-[11px] truncate ${paymentMode === 'cash' ? 'text-slate-300' : 'text-slate-500'}`}>
-                Enter amount &amp; Cash Mode PIN
-              </p>
-            </div>
-          </button>
+              <div className="min-w-0">
+                <div className="font-headline font-bold text-sm flex items-center gap-2">
+                  <span>Cash Mode</span>
+                  {paymentMode === 'cash' && (
+                    <span className="text-[9px] font-mono uppercase px-1.5 py-0.5 rounded bg-[#CCFF00] text-slate-950 font-black">
+                      OPEN
+                    </span>
+                  )}
+                </div>
+                <p className={`font-mono text-[11px] truncate ${paymentMode === 'cash' ? 'text-slate-300' : 'text-slate-500'}`}>
+                  Enter amount &amp; Cash Mode PIN
+                </p>
+              </div>
+            </button>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="mb-6 px-4 py-2.5 rounded-2xl bg-slate-950 text-white font-mono text-xs font-bold flex items-center justify-between gap-2">
+          <span className="text-[#CCFF00]">
+            {allowCash ? 'PASS-ONLY CASH MODE ACTIVE' : 'PASS-ONLY ONLINE UPI MODE ACTIVE'}
+          </span>
+          <span className="text-[11px] text-slate-300">
+            {allowCash ? 'Online UPI disabled by Admin' : 'Cash Counter disabled by Admin'}
+          </span>
+        </div>
+      )}
 
       {paymentMode === 'cash' ? (
         /* Authorized Cash Mode Panel */

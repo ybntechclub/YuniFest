@@ -4,7 +4,12 @@ import { ParticipantType, EventItem } from '../../types/database';
 import { EventSpecificFields } from './EventSpecificFields';
 import { PaymentStep } from './PaymentStep';
 import { RegistrationStep } from './RegistrationProgressBar';
-import { registrationStore } from '../../lib/registrationStore';
+import {
+  registrationStore,
+  RegistrationModeConfig,
+  DEFAULT_REGISTRATION_MODE_CONFIG,
+  resolveRegistrationRules,
+} from '../../lib/registrationStore';
 import { 
   Sparkles, CheckCircle2, AlertCircle, ArrowRight, ArrowLeft,
   Calendar, Check, User, Phone, Mail, FileText, Building2, ShieldCheck, Gamepad2
@@ -15,6 +20,7 @@ interface RegistrationFormProps {
   events: EventItem[];
   currentStep: RegistrationStep;
   setCurrentStep: (step: RegistrationStep) => void;
+  regModeConfig?: RegistrationModeConfig;
   onBackToAffiliation: () => void;
 }
 
@@ -23,8 +29,10 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
   events,
   currentStep,
   setCurrentStep,
+  regModeConfig = DEFAULT_REGISTRATION_MODE_CONFIG,
   onBackToAffiliation,
 }) => {
+  const modeRules = resolveRegistrationRules(regModeConfig);
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const preselectedEventSlug = searchParams.get('event');
@@ -393,6 +401,15 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       window.scrollTo({ top: 250, behavior: 'smooth' });
       return;
     }
+
+    if (modeRules.isPassOnly) {
+      setConsent(true);
+      setErrors({});
+      setCurrentStep(3);
+      window.scrollTo({ top: 150, behavior: 'smooth' });
+      return;
+    }
+
     if (participantType === 'outside_student' && fullName.trim()) {
       setEventSpecificData(prev => {
         const list = Array.isArray(prev.squadMembers) && prev.squadMembers.length === 4
@@ -425,6 +442,72 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
     window.scrollTo({ top: 150, behavior: 'smooth' });
   };
 
+  // Pass-Only direct payment (Step 3 when Pass Only Cash or Pass Only Online is enabled)
+  if (currentStep === 3 && modeRules.isPassOnly) {
+    const passOnlyEvent: EventItem = {
+      id: 'fest-3day-pass',
+      slug: 'fest-pass',
+      name: 'YUNIFEST 2026 Three-Day Pass (Pass Only)',
+      description: 'Unified Three-Day Festival Pass with access to all 3 festival days (no event selection).',
+      category: 'cultural',
+      event_day: 'tbd',
+      timing_display: 'Dec 10, 11 & 12, 2026',
+      venue: 'YBN University Main Campus, Ranchi',
+      registration_open: true,
+      eligible_participant_types: participantType === 'ybn_student' ? 'ybn_only' : 'all',
+      capacity: null,
+      capacity_unit: 'participants',
+      rules: [],
+      student_coordinator: 'Organizing Committee',
+      faculty_coordinator: 'YBN Advisory Board',
+      icon_name: 'Sparkles',
+    };
+
+    return (
+      <PaymentStep
+        participantType={participantType}
+        selectedEvent={passOnlyEvent}
+        allowCash={modeRules.allowCash}
+        allowOnline={modeRules.allowOnline}
+        stepNumber={3}
+        formData={{
+          fullName,
+          email,
+          mobile: mobile.replace(/\D/g, '').slice(0, 10),
+          institutionName: participantType === 'ybn_student' ? "YBN University, Ranchi" : institutionName.trim(),
+          institutionLocation: participantType === 'outside_student' ? institutionLocation.trim() : "Ranchi, Jharkhand",
+          department: participantType === 'ybn_student' ? department.trim() : undefined,
+          course: course.trim(),
+          academicYear,
+          semester: participantType === 'ybn_student' ? semester : undefined,
+          studentIdNumber: studentIdNumber.trim(),
+          idCardConfirmed,
+          participationCategory: 'Pass Only',
+          eventSpecificData: {
+            selectedEventsByDay: {
+              day_1: null,
+              day_2: null,
+              day_3: null,
+            },
+          },
+          consent: idCardConfirmed,
+        }}
+        onBack={() => {
+          setCurrentStep(2);
+          window.scrollTo({ top: 200, behavior: 'smooth' });
+        }}
+        onSuccess={(record, localPreviewUrl) => {
+          navigate('/register/success', {
+            state: {
+              registration: record,
+              localScreenshotUrl: localPreviewUrl,
+            },
+          });
+        }}
+      />
+    );
+  }
+
   const isFoodStallSelected = selectedDay1Event?.slug === 'food-fest-flea-market' || selectedDay1Event?.id === 'evt-food-fest';
   const isGamingSelected = selectedDay1Event?.slug === 'gaming-tournament' || selectedDay1Event?.id === 'evt-gaming-tournament';
   const isVisitorGaming = participantType === 'outside_student' && isGamingSelected;
@@ -436,7 +519,7 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       s => s.teamName.toLowerCase() === teamName.trim().toLowerCase()
     )
   );
-  const feeAmount = isVisitorGaming ? 1499 : (participantType === 'ybn_student' ? 399 : 499);
+  const feeAmount = (!modeRules.isPassOnly && isVisitorGaming) ? 1499 : (participantType === 'ybn_student' ? 399 : 499);
 
   // Build composite event summary
   const selectedDayNames: string[] = [];
@@ -479,6 +562,9 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
       <PaymentStep
         participantType={participantType}
         selectedEvent={compositeEvent}
+        allowCash={modeRules.allowCash}
+        allowOnline={modeRules.allowOnline}
+        stepNumber={4}
         formData={{
           fullName,
           email,
@@ -815,13 +901,24 @@ export const RegistrationForm: React.FC<RegistrationFormProps> = ({
             )}
           </div>
 
+          {modeRules.isPassOnly && (
+            <div className="p-3.5 rounded-2xl bg-[#E0E7FF]/60 border border-blue-300 text-xs font-mono text-slate-900">
+              <strong>Pass-Only Mode Active:</strong> Event selection is turned off — clicking next proceeds directly to Pass &amp; Payment (
+              {!modeRules.allowOnline ? 'Cash Mode PIN' : !modeRules.allowCash ? 'Online UPI' : 'Cash or Online'}).
+            </div>
+          )}
+
           {/* Next Button */}
           <div className="pt-4 flex justify-end">
             <button
               type="submit"
               className="btn-voltage w-full sm:w-auto px-8 py-3.5 text-xs justify-center font-bold"
             >
-              <span>NEXT: CHOOSE 3-DAY FESTIVAL EVENTS</span>
+              <span>
+                {modeRules.isPassOnly
+                  ? `NEXT: PASS & PAYMENT (₹${feeAmount})`
+                  : 'NEXT: CHOOSE 3-DAY FESTIVAL EVENTS'}
+              </span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>

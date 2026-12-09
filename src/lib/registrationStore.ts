@@ -381,15 +381,65 @@ export function matchesParticipationFilter(
   }
 }
 
+export const REGISTRATION_MODE_STORAGE_KEY = 'yunifest_registration_mode_v1';
+export const REGISTRATION_CONFIG_EVENT_SLUG = '__registration_mode_config__';
+
+export interface RegistrationModeConfig {
+  passOnlyCash: boolean;       // Option 1: No event, Pass Only via Cash (+ PIN)
+  passOnlyOnline: boolean;     // Option 2: No event, Pass Only via Online UPI
+  registrationClosed: boolean; // Option 3: Full registration closed
+  updatedAt?: string;
+}
+
+export const DEFAULT_REGISTRATION_MODE_CONFIG: RegistrationModeConfig = {
+  passOnlyCash: false,
+  passOnlyOnline: false,
+  registrationClosed: false,
+};
+
+export function resolveRegistrationRules(config: RegistrationModeConfig) {
+  const isClosed = Boolean(config.registrationClosed);
+  const isPassOnly = !isClosed && (Boolean(config.passOnlyCash) || Boolean(config.passOnlyOnline));
+  // If all three options are OFF -> Normal Full Mode (events + cash + online UPI).
+  // If Pass-Only Cash and/or Pass-Only Online are ON -> only those toggled payment mode(s) remain active.
+  const allowCash =
+    !isClosed && (Boolean(config.passOnlyCash) || (!config.passOnlyCash && !config.passOnlyOnline));
+  const allowOnline =
+    !isClosed && (Boolean(config.passOnlyOnline) || (!config.passOnlyCash && !config.passOnlyOnline));
+
+  return {
+    isClosed,
+    isPassOnly,
+    allowCash,
+    allowOnline,
+    totalSteps: isPassOnly ? 3 : 4,
+  };
+}
+
 class RegistrationStore {
   private events: EventItem[] = [];
   private registrations: RegistrationRecord[] = [];
+  private registrationModeConfig: RegistrationModeConfig = { ...DEFAULT_REGISTRATION_MODE_CONFIG };
 
   constructor() {
     this.init();
   }
 
   private init() {
+    try {
+      const savedMode = localStorage.getItem(REGISTRATION_MODE_STORAGE_KEY);
+      if (savedMode) {
+        const parsedMode = JSON.parse(savedMode);
+        this.registrationModeConfig = {
+          passOnlyCash: Boolean(parsedMode.passOnlyCash),
+          passOnlyOnline: Boolean(parsedMode.passOnlyOnline),
+          registrationClosed: Boolean(parsedMode.registrationClosed),
+          updatedAt: parsedMode.updatedAt,
+        };
+      }
+    } catch {
+      this.registrationModeConfig = { ...DEFAULT_REGISTRATION_MODE_CONFIG };
+    }
     // Purge outdated event caches from previous versions to ensure new rules & eligibility apply
     try {
       localStorage.removeItem('yunifest_events_v1');
@@ -493,6 +543,137 @@ class RegistrationStore {
     }
   }
 
+  private parseModeConfigRow(row: any): RegistrationModeConfig | null {
+    if (!row) return null;
+    try {
+      const parsed = typeof row.description === 'string' ? JSON.parse(row.description) : row.description;
+      if (parsed && typeof parsed === 'object') {
+        const next: RegistrationModeConfig = {
+          passOnlyCash: Boolean(parsed.passOnlyCash),
+          passOnlyOnline: Boolean(parsed.passOnlyOnline),
+          registrationClosed: Boolean(parsed.registrationClosed),
+          updatedAt: parsed.updatedAt || row.updated_at,
+        };
+        this.registrationModeConfig = next;
+        localStorage.setItem(REGISTRATION_MODE_STORAGE_KEY, JSON.stringify(next));
+        return next;
+      }
+    } catch {
+      // ignore invalid JSON in config row
+    }
+    return null;
+  }
+
+  getRegistrationModeConfig(): RegistrationModeConfig {
+    return { ...this.registrationModeConfig };
+  }
+
+  async fetchRegistrationModeConfig(): Promise<RegistrationModeConfig> {
+    if (isSupabaseConfigured) {
+      try {
+        const { data, error } = await supabase
+          .from('events')
+          .select('id, slug, description, registration_open, updated_at')
+          .eq('slug', REGISTRATION_CONFIG_EVENT_SLUG)
+          .maybeSingle();
+
+        if (!error && data) {
+          const parsed = this.parseModeConfigRow(data);
+          if (parsed) return parsed;
+        }
+      } catch (err) {
+        console.warn('Supabase fetchRegistrationModeConfig fallback:', err);
+      }
+    }
+    return this.getRegistrationModeConfig();
+  }
+
+  async updateRegistrationModeConfig(
+    nextConfig: RegistrationModeConfig
+  ): Promise<{ success: boolean; cloudSynced: boolean; error?: string }> {
+    const nowIso = new Date().toISOString();
+    const normalized: RegistrationModeConfig = {
+      passOnlyCash: Boolean(nextConfig.passOnlyCash),
+      passOnlyOnline: Boolean(nextConfig.passOnlyOnline),
+      registrationClosed: Boolean(nextConfig.registrationClosed),
+      updatedAt: nowIso,
+    };
+
+    this.registrationModeConfig = normalized;
+    try {
+      localStorage.setItem(REGISTRATION_MODE_STORAGE_KEY, JSON.stringify(normalized));
+    } catch {
+      // ignore storage quota errors
+    }
+
+    let cloudSynced = false;
+    let cloudError: string | undefined;
+
+    if (isSupabaseConfigured) {
+      try {
+        const { data: existingRow, error: lookupErr } = await supabase
+          .from('events')
+          .select('id, slug')
+          .eq('slug', REGISTRATION_CONFIG_EVENT_SLUG)
+          .maybeSingle();
+
+        if (lookupErr) {
+          cloudError = lookupErr.message;
+        } else if (existingRow) {
+          const { data: updData, error: updErr } = await supabase
+            .from('events')
+            .update({
+              description: JSON.stringify(normalized),
+              registration_open: !normalized.registrationClosed,
+              updated_at: nowIso,
+            })
+            .eq('slug', REGISTRATION_CONFIG_EVENT_SLUG)
+            .select();
+
+          if (updErr) {
+            cloudError = updErr.message;
+          } else if (updData && updData.length > 0) {
+            cloudSynced = true;
+          } else {
+            cloudError = 'Supabase update affected 0 rows. Run supabase/fix_events_rls.sql in Supabase Dashboard.';
+          }
+        } else {
+          const { data: insData, error: insErr } = await supabase
+            .from('events')
+            .insert({
+              slug: REGISTRATION_CONFIG_EVENT_SLUG,
+              name: 'System Registration Mode Config',
+              description: JSON.stringify(normalized),
+              category: 'special',
+              event_day: 'tbd',
+              timing_display: 'System Config',
+              venue: 'Admin Portal',
+              registration_open: !normalized.registrationClosed,
+              eligible_participant_types: 'all',
+              capacity: null,
+              capacity_unit: 'participants',
+              rules: [],
+              student_coordinator: 'System',
+              faculty_coordinator: 'System',
+              icon_name: 'ShieldCheck',
+              accent_color: 'gold',
+            })
+            .select();
+
+          if (insErr) {
+            cloudError = insErr.message;
+          } else if (insData && insData.length > 0) {
+            cloudSynced = true;
+          }
+        }
+      } catch (err: any) {
+        cloudError = err?.message || 'Network error syncing registration config to Supabase';
+      }
+    }
+
+    return { success: true, cloudSynced, error: cloudError };
+  }
+
   // Fetch events list
   async getEvents(): Promise<EventItem[]> {
     const overrides = this.loadEventOverrides();
@@ -504,7 +685,13 @@ class RegistrationStore {
           .select('*')
           .order('name');
         if (!error && data && data.length > 0) {
-          const dbEvents = data as EventItem[];
+          const rawRows = data as EventItem[];
+          const configRow = rawRows.find((r) => r.slug === REGISTRATION_CONFIG_EVENT_SLUG);
+          if (configRow) {
+            this.parseModeConfigRow(configRow);
+          }
+
+          const dbEvents = rawRows.filter((r) => r.slug !== REGISTRATION_CONFIG_EVENT_SLUG);
           // Merge Supabase events with any local overrides so admin edits persist
           this.events = dbEvents.map(evt => {
             const override = overrides[evt.id] || (evt.slug ? overrides[evt.slug] : undefined);
@@ -519,10 +706,12 @@ class RegistrationStore {
     }
 
     // Fallback: apply overrides to local events
-    this.events = this.events.map(evt => {
-      const override = overrides[evt.id] || (evt.slug ? overrides[evt.slug] : undefined);
-      return override ? { ...evt, ...override } : evt;
-    });
+    this.events = this.events
+      .filter((evt) => evt.slug !== REGISTRATION_CONFIG_EVENT_SLUG)
+      .map(evt => {
+        const override = overrides[evt.id] || (evt.slug ? overrides[evt.slug] : undefined);
+        return override ? { ...evt, ...override } : evt;
+      });
     return [...this.events];
   }
 
@@ -767,6 +956,32 @@ class RegistrationStore {
     const { cash_pin, ...registrationInput } = input;
     const isCashPayment = registrationInput.payment_method === 'cash';
 
+    const liveModeConfig = isSupabaseConfigured
+      ? await this.fetchRegistrationModeConfig()
+      : this.getRegistrationModeConfig();
+    const modeRules = resolveRegistrationRules(liveModeConfig);
+
+    if (modeRules.isClosed) {
+      return {
+        success: false,
+        error: 'Festival registration is currently closed by the organizers.',
+      };
+    }
+
+    if (isCashPayment && !modeRules.allowCash) {
+      return {
+        success: false,
+        error: 'Cash registration is currently turned off. Please use Online UPI payment.',
+      };
+    }
+
+    if (!isCashPayment && !modeRules.allowOnline) {
+      return {
+        success: false,
+        error: 'Online UPI registration is currently closed. Only Cash Counter registration with an authorized PIN is allowed.',
+      };
+    }
+
     const event = this.getEventBySlugOrId(registrationInput.event_id);
     if (!event) {
       return { success: false, error: "Selected event not found." };
@@ -822,20 +1037,20 @@ class RegistrationStore {
       if (!this.isCashModeConfigured()) {
         return {
           success: false,
-          error: 'Cash Mode PIN is not configured in environment variables (YUNIFEST_CASH_MODE_PIN).'
+          error: 'Cash Mode PIN is not configured in environment variables (YUNIFEST_CASH_MODE_PIN).',
         };
       }
       if (!this.verifyCashModePin(cash_pin || '')) {
         return {
           success: false,
-          error: 'Invalid Cash Mode PIN. Please enter the authorized organizer PIN to complete cash payment.'
+          error: 'Invalid Cash Mode PIN. Please enter the authorized organizer PIN to complete cash payment.',
         };
       }
       const cashAmt = Number(registrationInput.amount_inr);
       if (!Number.isFinite(cashAmt) || cashAmt <= 0) {
         return {
           success: false,
-          error: 'Please enter a valid positive cash amount in INR.'
+          error: 'Please enter a valid positive cash amount in INR.',
         };
       }
     } else {
@@ -843,7 +1058,7 @@ class RegistrationStore {
       if (!utrCheck.available) {
         return {
           success: false,
-          error: utrCheck.error
+          error: utrCheck.error,
         };
       }
     }
