@@ -513,7 +513,11 @@ class RegistrationStore {
   }
 
   private saveRegistrations() {
-    localStorage.setItem(REGISTRATIONS_STORAGE_KEY, JSON.stringify(this.registrations));
+    try {
+      localStorage.setItem(REGISTRATIONS_STORAGE_KEY, JSON.stringify(this.registrations));
+    } catch (err) {
+      console.warn('Local registration cache skipped (storage quota):', err);
+    }
   }
 
   // Clear local storage cache
@@ -1203,27 +1207,92 @@ class RegistrationStore {
     return { success: true, data: newRecord };
   }
 
-  // Get registrations (Admin)
-  async getRegistrations(): Promise<RegistrationRecord[]> {
+  getCachedRegistrations(): RegistrationRecord[] {
+    return [...this.registrations];
+  }
+
+  // Fast first-page / paginated fetch (20 rows per page) to keep admin initial load fast
+  async getRegistrationsPage(
+    page = 1,
+    pageSize = 20
+  ): Promise<{ records: RegistrationRecord[]; totalCount: number }> {
+    const safePage = Math.max(1, page);
+    const safeSize = Math.max(1, pageSize);
+    const from = (safePage - 1) * safeSize;
+    const to = from + safeSize - 1;
+
     if (isSupabaseConfigured) {
       try {
         const result = await supabase
           .from('registrations')
-          .select('*')
-          .order('created_at', { ascending: false });
+          .select('*', { count: 'exact' })
+          .order('created_at', { ascending: false })
+          .range(from, to);
 
-        // When Supabase responds with data (even if 0 records []), it is the authoritative source:
         if (!result.error && Array.isArray(result.data)) {
           const mapped: RegistrationRecord[] = result.data.map((d: any) => ({
             ...d,
-            event_name: this.getEventBySlugOrId(d.event_id)?.name || 'YUNIFEST 2026 Pass'
+            event_name: this.getEventBySlugOrId(d.event_id)?.name || 'YUNIFEST 2026 Pass',
           }));
-          this.registrations = mapped;
-          this.saveRegistrations();
-          return mapped;
+          if (safePage === 1 && this.registrations.length === 0 && mapped.length > 0) {
+            this.registrations = mapped;
+          }
+          return {
+            records: mapped,
+            totalCount: typeof result.count === 'number' ? result.count : mapped.length,
+          };
         } else if (result.error) {
-          console.warn('Supabase query error:', result.error);
+          console.warn('Supabase paginated query error:', result.error);
         }
+      } catch (err) {
+        console.warn('Supabase getRegistrationsPage fallback to local:', err);
+      }
+    }
+
+    return {
+      records: this.registrations.slice(from, to + 1),
+      totalCount: this.registrations.length,
+    };
+  }
+
+  // Get all registrations in chunks (Admin full sync after Page 1 paints)
+  async getRegistrations(): Promise<RegistrationRecord[]> {
+    if (isSupabaseConfigured) {
+      try {
+        const CHUNK_SIZE = 500;
+        const allRows: any[] = [];
+        let offset = 0;
+
+        while (true) {
+          const result = await supabase
+            .from('registrations')
+            .select('*')
+            .order('created_at', { ascending: false })
+            .range(offset, offset + CHUNK_SIZE - 1);
+
+          if (result.error) {
+            console.warn('Supabase query error:', result.error);
+            if (allRows.length === 0) {
+              return [...this.registrations];
+            }
+            break;
+          }
+
+          const batch = Array.isArray(result.data) ? result.data : [];
+          allRows.push(...batch);
+          if (batch.length < CHUNK_SIZE) {
+            break;
+          }
+          offset += CHUNK_SIZE;
+        }
+
+        const mapped: RegistrationRecord[] = allRows.map((d: any) => ({
+          ...d,
+          event_name: this.getEventBySlugOrId(d.event_id)?.name || 'YUNIFEST 2026 Pass',
+        }));
+        this.registrations = mapped;
+        this.saveRegistrations();
+        return mapped;
       } catch (err) {
         console.warn('Supabase getRegistrations fallback to local:', err);
       }

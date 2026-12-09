@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { EventItem, RegistrationRecord } from '../../types/database';
 import {
   registrationStore,
@@ -9,7 +9,7 @@ import {
   exportRegistrationsTableToPDF,
   buildExportExtraDetails,
 } from '../../lib/pdfExport';
-import { FileDown, Download, Eye, EyeOff, FileText } from 'lucide-react';
+import { FileDown, Download, Eye, EyeOff, FileText, ChevronLeft, ChevronRight } from 'lucide-react';
 
 interface EventExportSectionProps {
   registrations: RegistrationRecord[];
@@ -25,6 +25,12 @@ export const EventExportSection: React.FC<EventExportSectionProps> = ({
   const [departmentFilter, setDepartmentFilter] = useState<string>('all');
   const [includeSignCol, setIncludeSignCol] = useState<boolean>(true);
   const [showPreview, setShowPreview] = useState<boolean>(false);
+  const [previewPage, setPreviewPage] = useState<number>(1);
+  const PREVIEW_PAGE_SIZE = 20;
+
+  useEffect(() => {
+    setPreviewPage(1);
+  }, [selectedEvent, statusFilter, departmentFilter]);
 
   const groupedEvents = useMemo(() => {
     const day1 = events.filter((e) => e.event_day === 'day_1');
@@ -315,63 +321,103 @@ export const EventExportSection: React.FC<EventExportSectionProps> = ({
         </div>
       </div>
 
-      {/* Optional Live Preview Table (Matches PDF Export Columns) */}
+      {/* Optional Live Preview Table (Matches PDF Export Columns, 20 Rows/Page) */}
       {showPreview && (() => {
+        const previewTotalPages = Math.max(1, Math.ceil(matchedRecords.length / PREVIEW_PAGE_SIZE));
+        const safePreviewPage = Math.min(Math.max(1, previewPage), previewTotalPages);
+        const previewStart = (safePreviewPage - 1) * PREVIEW_PAGE_SIZE;
+        const previewEnd = Math.min(previewStart + PREVIEW_PAGE_SIZE, matchedRecords.length);
         const extraSummary = buildExportExtraDetails(matchedRecords, events);
+        const pageRecords = matchedRecords.slice(previewStart, previewEnd);
+        const pageExtraRows = extraSummary.rows.slice(previewStart, previewEnd);
         return (
-          <div className="overflow-x-auto max-h-96 rounded-2xl border border-slate-300">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="sticky top-0 bg-slate-950 text-white font-mono text-[10px] uppercase tracking-wider z-10">
-                <tr>
-                  <th className="py-2.5 px-3">#</th>
-                  <th className="py-2.5 px-3">Reg Code</th>
-                  <th className="py-2.5 px-3">Student Name</th>
-                  <th className="py-2.5 px-3">Roll / ID</th>
-                  <th className="py-2.5 px-3">Department / Course</th>
-                  <th className="py-2.5 px-3">Mobile</th>
-                  <th className="py-2.5 px-3">Team / Category</th>
-                  {extraSummary.hasExtraColumn && (
-                    <th className="py-2.5 px-3">{extraSummary.columnHeader}</th>
-                  )}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-200 bg-white">
-                {matchedRecords.length === 0 ? (
+          <div className="space-y-3">
+            <div className="overflow-x-auto max-h-96 rounded-2xl border border-slate-300">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 bg-slate-950 text-white font-mono text-[10px] uppercase tracking-wider z-10">
                   <tr>
-                    <td colSpan={extraSummary.hasExtraColumn ? 8 : 7} className="py-8 text-center text-slate-500 font-mono text-xs">
-                      No participants matched for this event and filter combination.
-                    </td>
+                    <th className="py-2.5 px-3">#</th>
+                    <th className="py-2.5 px-3">Reg Code</th>
+                    <th className="py-2.5 px-3">Student Name</th>
+                    <th className="py-2.5 px-3">Roll / ID</th>
+                    <th className="py-2.5 px-3">Department / Course</th>
+                    <th className="py-2.5 px-3">Mobile</th>
+                    <th className="py-2.5 px-3">Team / Category</th>
+                    {extraSummary.hasExtraColumn && (
+                      <th className="py-2.5 px-3">{extraSummary.columnHeader}</th>
+                    )}
                   </tr>
-                ) : (
-                  matchedRecords.map((r, idx) => {
-                    const extraRow = extraSummary.rows[idx];
-                    const teamLabel = [extraRow.resolvedTeamName, r.participation_category]
-                      .filter(Boolean)
-                      .join(' | ') || 'Individual';
-                    return (
-                      <tr key={r.id} className="hover:bg-slate-50 align-top">
-                        <td className="py-2 px-3 font-mono text-slate-500">{idx + 1}</td>
-                        <td className="py-2 px-3 font-mono font-bold text-[#2B59FF] whitespace-nowrap">
-                          {r.registration_code}
-                        </td>
-                        <td className="py-2 px-3 font-bold text-slate-950">{r.full_name}</td>
-                        <td className="py-2 px-3 font-mono text-slate-700">{r.student_id_number}</td>
-                        <td className="py-2 px-3 text-slate-700">
-                          {[r.department, r.course].filter(Boolean).join(' / ') || 'N/A'}
-                        </td>
-                        <td className="py-2 px-3 font-mono text-slate-700">{r.mobile}</td>
-                        <td className="py-2 px-3 text-slate-700 font-medium">{teamLabel}</td>
-                        {extraSummary.hasExtraColumn && (
-                          <td className="py-2 px-3 font-mono text-[11px] text-slate-800 whitespace-pre-line">
-                            {extraRow.extraCellText}
+                </thead>
+                <tbody className="divide-y divide-slate-200 bg-white">
+                  {pageRecords.length === 0 ? (
+                    <tr>
+                      <td colSpan={extraSummary.hasExtraColumn ? 8 : 7} className="py-8 text-center text-slate-500 font-mono text-xs">
+                        No participants matched for this event and filter combination.
+                      </td>
+                    </tr>
+                  ) : (
+                    pageRecords.map((r, idx) => {
+                      const extraRow = pageExtraRows[idx];
+                      const teamLabel = [extraRow.resolvedTeamName, r.participation_category]
+                        .filter(Boolean)
+                        .join(' | ') || 'Individual';
+                      return (
+                        <tr key={r.id} className="hover:bg-slate-50 align-top">
+                          <td className="py-2 px-3 font-mono text-slate-500">{previewStart + idx + 1}</td>
+                          <td className="py-2 px-3 font-mono font-bold text-[#2B59FF] whitespace-nowrap">
+                            {r.registration_code}
                           </td>
-                        )}
-                      </tr>
-                    );
-                  })
-                )}
-              </tbody>
-            </table>
+                          <td className="py-2 px-3 font-bold text-slate-950">{r.full_name}</td>
+                          <td className="py-2 px-3 font-mono text-slate-700">{r.student_id_number}</td>
+                          <td className="py-2 px-3 text-slate-700">
+                            {[r.department, r.course].filter(Boolean).join(' / ') || 'N/A'}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-slate-700">{r.mobile}</td>
+                          <td className="py-2 px-3 text-slate-700 font-medium">{teamLabel}</td>
+                          {extraSummary.hasExtraColumn && (
+                            <td className="py-2 px-3 font-mono text-[11px] text-slate-800 whitespace-pre-line">
+                              {extraRow.extraCellText}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {matchedRecords.length > PREVIEW_PAGE_SIZE && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-mono text-xs text-slate-600 px-1">
+                <span>
+                  Previewing <strong>{previewStart + 1}–{previewEnd}</strong> of{' '}
+                  <strong>{matchedRecords.length}</strong> (20 rows/page • full list exports to PDF/CSV)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}
+                    disabled={safePreviewPage <= 1}
+                    className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-bold text-slate-800"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    <span>Prev</span>
+                  </button>
+                  <span className="px-2 font-bold text-slate-900">
+                    Page {safePreviewPage} / {previewTotalPages}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPage((p) => Math.min(previewTotalPages, p + 1))}
+                    disabled={safePreviewPage >= previewTotalPages}
+                    className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 font-bold text-slate-800"
+                  >
+                    <span>Next</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         );
       })()}

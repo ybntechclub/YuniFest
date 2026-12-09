@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useDeferredValue } from 'react';
 import { RegistrationRecord, EventItem, RegistrationStatus } from '../../types/database';
 import {
   registrationStore,
@@ -9,7 +9,8 @@ import {
 } from '../../lib/registrationStore';
 import { 
   Search, Download, Eye, CheckCircle, Clock, 
-  XCircle, AlertCircle, ExternalLink, RefreshCw, Trash2, Mail, X, Pencil, FileDown
+  XCircle, AlertCircle, ExternalLink, RefreshCw, Trash2, Mail, X, Pencil, FileDown,
+  ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { isGoogleDriveUrl, getDriveViewUrl } from '../../lib/driveUpload';
 import { isConfirmationEmailPending } from '../../lib/emailService';
@@ -43,6 +44,9 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
   const [typeFilter, setTypeFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'cash' | 'upi'>('all');
+  const [currentPage, setCurrentPage] = useState(1);
+  const tableTopRef = useRef<HTMLDivElement | null>(null);
+  const PAGE_SIZE = 20;
 
   const availableDepartments = useMemo(() => {
     const map = new Map<string, { label: string; count: number }>();
@@ -146,11 +150,12 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
     setPaymentFilter('all');
   };
 
-  // Filtered registrations
+  // Filtered registrations (defer search query so typing remains 60fps on large lists)
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const filteredRegistrations = useMemo(() => {
     return registrations.filter((r) => {
       // Search (includes name, UTR, code, email, institution, ID, department, course, mobile, team)
-      const q = searchQuery.toLowerCase().trim();
+      const q = deferredSearchQuery.toLowerCase().trim();
       const qUtr = q.replace(/^utr\s*:?\s*/i, '').replace(/\s+/g, '');
       const cleanUtr = (r.transaction_id || '').toLowerCase().replace(/\s+/g, '');
       const matchSearch =
@@ -202,7 +207,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
   }, [
     registrations,
     events,
-    searchQuery,
+    deferredSearchQuery,
     eventFilter,
     participationFilter,
     departmentFilter,
@@ -219,6 +224,42 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
     typeFilter !== 'all' ||
     paymentFilter !== 'all' ||
     searchQuery.trim() !== '';
+
+  // Reset to page 1 whenever filters or search change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, eventFilter, participationFilter, departmentFilter, typeFilter, statusFilter, paymentFilter]);
+
+  const totalFiltered = filteredRegistrations.length;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / PAGE_SIZE));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const startIndex = (safePage - 1) * PAGE_SIZE;
+  const endIndex = Math.min(startIndex + PAGE_SIZE, totalFiltered);
+
+  const paginatedRegistrations = useMemo(
+    () => filteredRegistrations.slice(startIndex, endIndex),
+    [filteredRegistrations, startIndex, endIndex]
+  );
+
+  const visiblePageNumbers = useMemo(() => {
+    if (totalPages <= 7) {
+      return Array.from({ length: totalPages }, (_, i) => i + 1);
+    }
+    const pages: Array<number | 'ellipsis'> = [1];
+    const left = Math.max(2, safePage - 1);
+    const right = Math.min(totalPages - 1, safePage + 1);
+    if (left > 2) pages.push('ellipsis');
+    for (let p = left; p <= right; p++) pages.push(p);
+    if (right < totalPages - 1) pages.push('ellipsis');
+    pages.push(totalPages);
+    return pages;
+  }, [safePage, totalPages]);
+
+  const handlePageChange = (nextPage: number) => {
+    const target = Math.min(Math.max(1, nextPage), totalPages);
+    setCurrentPage(target);
+    tableTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  };
 
   const buildExportLabel = (exportAll = false) => {
     let label = 'all';
@@ -608,8 +649,15 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
       </div>
 
       {/* Counter bar & Event Alert */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between text-xs font-mono text-slate-500 mb-4 px-1 gap-2">
-        <span>Showing <strong>{filteredRegistrations.length}</strong> of <strong>{registrations.length}</strong> records</span>
+      <div
+        ref={tableTopRef}
+        className="flex flex-col sm:flex-row sm:items-center justify-between text-xs font-mono text-slate-500 mb-4 px-1 gap-2"
+      >
+        <span>
+          Showing <strong>{totalFiltered === 0 ? 0 : startIndex + 1}–{endIndex}</strong> of{' '}
+          <strong>{totalFiltered}</strong> matching ({registrations.length} total) • Page{' '}
+          <strong>{safePage}</strong> of <strong>{totalPages}</strong> (20 rows/page)
+        </span>
         <span>Click any row to view full participant profile</span>
       </div>
 
@@ -640,14 +688,14 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 font-sans">
-            {filteredRegistrations.length === 0 ? (
+            {paginatedRegistrations.length === 0 ? (
               <tr>
                 <td colSpan={7} className="py-12 text-center text-slate-500 font-mono text-xs">
                   No registration records found in the database.
                 </td>
               </tr>
             ) : (
-              filteredRegistrations.map((reg) => {
+              paginatedRegistrations.map((reg) => {
                 const StatusIcon = statusBadges[reg.registration_status].icon;
                 const evSummary = extractRegistrationEvents(reg, events);
                 return (
@@ -857,6 +905,64 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
           </tbody>
         </table>
       </div>
+
+      {/* Pagination Bar (20 Rows Per Page) */}
+      {totalFiltered > 0 && (
+        <div className="mt-4 pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 font-mono text-xs">
+          <div className="text-slate-600">
+            Showing <strong className="text-slate-950">{startIndex + 1}–{endIndex}</strong> of{' '}
+            <strong className="text-slate-950">{totalFiltered}</strong> rows{' '}
+            <span className="ml-1 px-2 py-0.5 rounded-full bg-slate-100 border border-slate-300 text-[10px] font-bold text-slate-700">
+              20 / page
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handlePageChange(safePage - 1)}
+              disabled={safePage <= 1}
+              className="inline-flex items-center gap-1 h-9 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:pointer-events-none font-bold text-slate-800 transition-colors"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>Prev</span>
+            </button>
+
+            <div className="flex items-center gap-1">
+              {visiblePageNumbers.map((item, idx) =>
+                item === 'ellipsis' ? (
+                  <span key={`ellipsis-${idx}`} className="px-2 text-slate-400 select-none">
+                    ...
+                  </span>
+                ) : (
+                  <button
+                    key={item}
+                    type="button"
+                    onClick={() => handlePageChange(item)}
+                    className={`min-w-[36px] h-9 px-2.5 rounded-xl border font-bold transition-colors ${
+                      item === safePage
+                        ? 'bg-slate-950 text-[#CCFF00] border-slate-950 shadow-sm'
+                        : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    {item}
+                  </button>
+                )
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handlePageChange(safePage + 1)}
+              disabled={safePage >= totalPages}
+              className="inline-flex items-center gap-1 h-9 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 disabled:opacity-40 disabled:pointer-events-none font-bold text-slate-800 transition-colors"
+            >
+              <span>Next</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
     </div>
   );

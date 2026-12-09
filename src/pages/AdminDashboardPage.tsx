@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RegistrationRecord, EventItem, RegistrationStatus } from '../types/database';
 import { registrationStore, RegistrationUpdateInput } from '../lib/registrationStore';
@@ -20,7 +20,114 @@ import {
   subscribeEmailQueue, 
   QueuedEmailItem 
 } from '../lib/emailService';
-import { Clock, CheckCircle, AlertCircle, Mail, Pencil, Search } from 'lucide-react';
+import { Clock, CheckCircle, AlertCircle, Mail, Pencil, Search, RefreshCw } from 'lucide-react';
+
+interface EmailQueueBannerProps {
+  emailQueue: QueuedEmailItem[];
+}
+
+const EmailQueueBanner: React.FC<EmailQueueBannerProps> = ({ emailQueue }) => {
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    const hasPending = emailQueue.some((item) => item.status === 'queued' || item.status === 'sending');
+    if (!hasPending) return;
+    const interval = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [emailQueue]);
+
+  if (emailQueue.length === 0) return null;
+
+  return (
+    <div className="mb-6 p-4 rounded-2xl bg-slate-950 text-white border-[1.5px] border-slate-900 shadow-solid-pop space-y-2 font-mono text-xs">
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-2 font-bold text-[#CCFF00]">
+          <Mail className="w-4 h-4" />
+          <span>EMAILJS CONFIRMATION STATUS</span>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="text-[11px] text-slate-300">Live delivery progress</span>
+          {emailQueue.some((i) => i.status === 'sent' || i.status === 'failed') && (
+            <button
+              type="button"
+              onClick={clearFinishedEmailQueue}
+              className="px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold"
+            >
+              Clear Done
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
+        <span>
+          Sent:{' '}
+          <strong className="text-emerald-300">
+            {emailQueue.filter((i) => i.status === 'sent').length}
+          </strong>
+        </span>
+        <span>
+          Pending/Sending:{' '}
+          <strong className="text-amber-300">
+            {emailQueue.filter((i) => i.status !== 'sent' && i.status !== 'failed').length}
+          </strong>
+        </span>
+        <span>
+          Failed:{' '}
+          <strong className="text-red-300">
+            {emailQueue.filter((i) => i.status === 'failed').length}
+          </strong>
+        </span>
+      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        {emailQueue.map((item) => {
+          const secsLeft = Math.max(0, Math.ceil((item.scheduledAt - nowTick) / 1000));
+          return (
+            <div
+              key={item.id}
+              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/10 border border-white/15"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="font-bold text-white truncate">{item.fullName}</div>
+                <div className="text-[10px] text-slate-300 truncate">{item.email}</div>
+              </div>
+              {item.status === 'queued' && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-black text-[10px] shrink-0">
+                  <Clock className="w-3 h-3" />
+                  <span>{secsLeft}s</span>
+                </span>
+              )}
+              {item.status === 'sending' && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-400 text-slate-950 font-black text-[10px] shrink-0">
+                  Sending...
+                </span>
+              )}
+              {item.status === 'sent' && (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-400 text-slate-950 font-black text-[10px] shrink-0">
+                  <CheckCircle className="w-3 h-3" />
+                  <span>Sent</span>
+                </span>
+              )}
+              {item.status === 'failed' && (
+                <>
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-400 text-slate-950 font-black text-[10px] shrink-0"
+                    title={item.message}
+                  >
+                    <AlertCircle className="w-3 h-3" />
+                    <span>Failed</span>
+                  </span>
+                  <div className="w-full text-[10px] text-red-200 bg-red-950/60 border border-red-400/30 rounded-lg px-2 py-1 break-words leading-snug">
+                    {item.message || 'EmailJS request failed'}
+                  </div>
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
 
 export const AdminDashboardPage: React.FC = () => {
   const navigate = useNavigate();
@@ -28,6 +135,9 @@ export const AdminDashboardPage: React.FC = () => {
   const [registrations, setRegistrations] = useState<RegistrationRecord[]>([]);
   const [events, setEvents] = useState<EventItem[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [isSyncingRemaining, setIsSyncingRemaining] = useState(false);
+  const [totalDbCount, setTotalDbCount] = useState<number | null>(null);
+  const loadSeqRef = useRef(0);
 
   // Modals & Email Queue Status
   const [selectedReg, setSelectedReg] = useState<RegistrationRecord | null>(null);
@@ -37,18 +147,10 @@ export const AdminDashboardPage: React.FC = () => {
   const [isLookingUpCode, setIsLookingUpCode] = useState(false);
   const [isLiveQROpen, setIsLiveQROpen] = useState(false);
   const [emailQueue, setEmailQueue] = useState<QueuedEmailItem[]>([]);
-  const [nowTick, setNowTick] = useState(() => Date.now());
 
   useEffect(() => {
     return subscribeEmailQueue(setEmailQueue);
   }, []);
-
-  useEffect(() => {
-    const hasPending = emailQueue.some((item) => item.status === 'queued' || item.status === 'sending');
-    if (!hasPending) return;
-    const interval = window.setInterval(() => setNowTick(Date.now()), 1000);
-    return () => window.clearInterval(interval);
-  }, [emailQueue]);
 
   // Refresh registration list automatically as queued confirmation emails finish sending
   useEffect(() => {
@@ -65,7 +167,10 @@ export const AdminDashboardPage: React.FC = () => {
     );
   }, [emailQueue]);
 
-  const unsentConfirmedList = registrations.filter(isConfirmationEmailPending);
+  const unsentConfirmedList = useMemo(
+    () => registrations.filter(isConfirmationEmailPending),
+    [registrations]
+  );
 
   // Auth Guard
   useEffect(() => {
@@ -77,27 +182,57 @@ export const AdminDashboardPage: React.FC = () => {
     loadData();
   }, [navigate]);
 
+  const syncFromStore = () => {
+    const cached = registrationStore.getCachedRegistrations();
+    setRegistrations(cached);
+    setTotalDbCount(cached.length);
+  };
+
   const loadData = async () => {
+    const seq = ++loadSeqRef.current;
     setIsLoading(true);
+    setIsSyncingRemaining(false);
     // Explicitly purge any legacy sample data or stale local cache
     const raw = localStorage.getItem('yunifest_registrations_v1');
     if (raw && (raw.includes('reg-sample-') || raw.includes('Aman Kumar Verma') || raw.includes('Priya Sundaram'))) {
       localStorage.removeItem('yunifest_registrations_v1');
     }
 
-    const [regs, evts] = await Promise.all([
-      registrationStore.getRegistrations(),
+    // Fetch events + first 20 rows immediately to keep initial load fast
+    const [evts, firstPage] = await Promise.all([
       registrationStore.getEvents(),
+      registrationStore.getRegistrationsPage(1, 20),
     ]);
-    setRegistrations(regs);
+    if (seq !== loadSeqRef.current) return;
+
     setEvents(evts);
+    setRegistrations(firstPage.records);
+    setTotalDbCount(firstPage.totalCount);
     setIsLoading(false);
+
+    // Load remaining rows in the background so stats, search, exports, and pages 2+ work seamlessly
+    if (firstPage.totalCount > firstPage.records.length) {
+      setIsSyncingRemaining(true);
+      try {
+        const allRegs = await registrationStore.getRegistrations();
+        if (seq !== loadSeqRef.current) return;
+        setRegistrations(allRegs);
+        setTotalDbCount(allRegs.length);
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setIsSyncingRemaining(false);
+        }
+      }
+    }
   };
 
   const handleStatusUpdate = async (regId: string, newStatus: RegistrationStatus) => {
     await registrationStore.updateRegistrationStatus(regId, newStatus);
-    const updated = await registrationStore.getRegistrations();
+    const updated = registrationStore.getCachedRegistrations();
     setRegistrations(updated);
+    if (!isSyncingRemaining) {
+      setTotalDbCount(updated.length);
+    }
 
     // Find the fully updated record (new code gets generated on 'confirmed')
     const updatedReg = updated.find(r => r.id === regId || r.registration_code === regId) ||
@@ -128,8 +263,7 @@ export const AdminDashboardPage: React.FC = () => {
       }
 
       await registrationStore.deleteRegistration(regId);
-      const updated = await registrationStore.getRegistrations();
-      setRegistrations(updated);
+      syncFromStore();
     }
   };
 
@@ -144,8 +278,11 @@ export const AdminDashboardPage: React.FC = () => {
   ): Promise<{ success: boolean; data?: RegistrationRecord; error?: string }> => {
     const res = await registrationStore.updateRegistrationDetails(regIdOrCode, updates);
     if (res.success) {
-      const updatedList = await registrationStore.getRegistrations();
+      const updatedList = registrationStore.getCachedRegistrations();
       setRegistrations(updatedList);
+      if (!isSyncingRemaining) {
+        setTotalDbCount(updatedList.length);
+      }
       const refreshedMatch =
         updatedList.find(
           (r) => r.id === res.data?.id || r.registration_code === res.data?.registration_code
@@ -203,82 +340,7 @@ export const AdminDashboardPage: React.FC = () => {
       />
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8">
-        {emailQueue.length > 0 && (
-          <div className="mb-6 p-4 rounded-2xl bg-slate-950 text-white border-[1.5px] border-slate-900 shadow-solid-pop space-y-2 font-mono text-xs">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2 font-bold text-[#CCFF00]">
-                <Mail className="w-4 h-4" />
-                <span>EMAILJS CONFIRMATION STATUS</span>
-              </div>
-              <div className="flex items-center gap-3">
-                <span className="text-[11px] text-slate-300">
-                  Live delivery progress
-                </span>
-                {emailQueue.some((i) => i.status === 'sent' || i.status === 'failed') && (
-                  <button
-                    type="button"
-                    onClick={clearFinishedEmailQueue}
-                    className="px-2 py-0.5 rounded bg-white/15 hover:bg-white/25 text-white text-[10px] font-bold"
-                  >
-                    Clear Done
-                  </button>
-                )}
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-300">
-              <span>Sent: <strong className="text-emerald-300">{emailQueue.filter((i) => i.status === 'sent').length}</strong></span>
-              <span>Pending/Sending: <strong className="text-amber-300">{emailQueue.filter((i) => i.status !== 'sent' && i.status !== 'failed').length}</strong></span>
-              <span>Failed: <strong className="text-red-300">{emailQueue.filter((i) => i.status === 'failed').length}</strong></span>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-              {emailQueue.map((item) => {
-                const secsLeft = Math.max(0, Math.ceil((item.scheduledAt - nowTick) / 1000));
-                return (
-                  <div
-                    key={item.id}
-                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/10 border border-white/15"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="font-bold text-white truncate">{item.fullName}</div>
-                      <div className="text-[10px] text-slate-300 truncate">{item.email}</div>
-                    </div>
-                    {item.status === 'queued' && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-black text-[10px] shrink-0">
-                        <Clock className="w-3 h-3" />
-                        <span>{secsLeft}s</span>
-                      </span>
-                    )}
-                    {item.status === 'sending' && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-400 text-slate-950 font-black text-[10px] shrink-0">
-                        Sending...
-                      </span>
-                    )}
-                    {item.status === 'sent' && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-400 text-slate-950 font-black text-[10px] shrink-0">
-                        <CheckCircle className="w-3 h-3" />
-                        <span>Sent</span>
-                      </span>
-                    )}
-                    {item.status === 'failed' && (
-                      <>
-                        <span
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-red-400 text-slate-950 font-black text-[10px] shrink-0"
-                          title={item.message}
-                        >
-                          <AlertCircle className="w-3 h-3" />
-                          <span>Failed</span>
-                        </span>
-                        <div className="w-full text-[10px] text-red-200 bg-red-950/60 border border-red-400/30 rounded-lg px-2 py-1 break-words leading-snug">
-                          {item.message || 'EmailJS request failed'}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
+        <EmailQueueBanner emailQueue={emailQueue} />
 
         {isLoading ? (
           <div className="py-24 text-center">
@@ -287,6 +349,18 @@ export const AdminDashboardPage: React.FC = () => {
           </div>
         ) : (
           <>
+            {isSyncingRemaining && (
+              <div className="mb-4 px-4 py-2.5 rounded-2xl bg-blue-50 border border-blue-200 flex items-center justify-between gap-2 font-mono text-xs text-blue-900">
+                <div className="flex items-center gap-2">
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin text-[#2B59FF]" />
+                  <span>
+                    Page 1 (20 rows) loaded. Syncing remaining {Math.max(0, (totalDbCount ?? 0) - registrations.length)} records in background...
+                  </span>
+                </div>
+                <span className="font-bold">{registrations.length} / {totalDbCount ?? registrations.length}</span>
+              </div>
+            )}
+
             {unsentConfirmedList.length > 0 && (
               <div className="mb-6 p-4 rounded-2xl bg-[#FEF08A] border-[1.5px] border-slate-900 shadow-solid-pop flex flex-col sm:flex-row sm:items-center justify-between gap-3 font-mono text-xs text-slate-950">
                 <div>
