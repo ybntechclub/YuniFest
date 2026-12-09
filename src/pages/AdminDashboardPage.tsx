@@ -11,6 +11,7 @@ import { LiveQRCodeModal } from '../components/admin/LiveQRCodeModal';
 import { TreasureHuntTeamsView } from '../components/admin/TreasureHuntTeamsView';
 import { GamingTeamsView } from '../components/admin/GamingTeamsView';
 import { FoodStallTeamsView } from '../components/admin/FoodStallTeamsView';
+import { EventExportSection } from '../components/admin/EventExportSection';
 import { 
   sendRegistrationConfirmationEmail, 
   sendConfirmedRegistrationsBatch,
@@ -362,6 +363,12 @@ export const AdminDashboardPage: React.FC = () => {
                     </div>
                   )}
                 </div>
+
+                {/* Event-Wise Table Export (PDF & CSV) */}
+                <EventExportSection
+                  registrations={registrations}
+                  events={events}
+                />
 
                 <RegistrationTable
                   registrations={registrations}

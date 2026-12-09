@@ -9,10 +9,11 @@ import {
 } from '../../lib/registrationStore';
 import { 
   Search, Download, Eye, CheckCircle, Clock, 
-  XCircle, AlertCircle, ExternalLink, RefreshCw, Trash2, Mail, X, Pencil
+  XCircle, AlertCircle, ExternalLink, RefreshCw, Trash2, Mail, X, Pencil, FileDown
 } from 'lucide-react';
 import { isGoogleDriveUrl, getDriveViewUrl } from '../../lib/driveUpload';
 import { isConfirmationEmailPending } from '../../lib/emailService';
+import { exportRegistrationsTableToPDF } from '../../lib/pdfExport';
 
 interface RegistrationTableProps {
   registrations: RegistrationRecord[];
@@ -219,9 +220,7 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
     paymentFilter !== 'all' ||
     searchQuery.trim() !== '';
 
-  // Export CSV Handler (Exports filtered view or all records with full UTR/Cash & multi-day details)
-  const handleExportCSV = (exportAll = false) => {
-    const dataToExport = exportAll ? registrations : filteredRegistrations;
+  const buildExportLabel = (exportAll = false) => {
     let label = 'all';
     if (!exportAll && isFiltered) {
       const parts: string[] = [];
@@ -246,6 +245,13 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
       }
       label = parts.length > 0 ? parts.join('-') : 'filtered';
     }
+    return label;
+  };
+
+  // Export CSV Handler (Exports filtered view or all records with full UTR/Cash & multi-day details)
+  const handleExportCSV = (exportAll = false) => {
+    const dataToExport = exportAll ? registrations : filteredRegistrations;
+    const label = buildExportLabel(exportAll);
     const csvContent = registrationStore.exportRegistrationsToCSV(dataToExport);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -255,6 +261,27 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+  };
+
+  // Export filtered table directly as A4 Landscape PDF
+  const handleExportPDF = (exportAll = false) => {
+    const dataToExport = exportAll ? registrations : filteredRegistrations;
+    const label = buildExportLabel(exportAll);
+    const eventTitle = selectedEventObj ? selectedEventObj.name : 'Registrations Roster';
+    const filterNotes: string[] = [];
+    if (selectedEventObj) filterNotes.push(`Event: ${selectedEventObj.name}`);
+    if (departmentFilter !== 'all') filterNotes.push(`Dept: ${departmentFilter}`);
+    if (statusFilter !== 'all') filterNotes.push(`Status: ${statusFilter.toUpperCase()}`);
+    if (paymentFilter !== 'all') filterNotes.push(`Payment: ${paymentFilter.toUpperCase()}`);
+    if (searchQuery.trim()) filterNotes.push(`Search: "${searchQuery.trim()}"`);
+
+    exportRegistrationsTableToPDF({
+      records: dataToExport,
+      events,
+      title: `Admin Table — ${eventTitle}`,
+      subtitle: filterNotes.length > 0 ? filterNotes.join('  |  ') : 'All Registrations',
+      filename: `yunifest-2026-${label}-registrations-${new Date().toISOString().slice(0, 10)}.pdf`,
+    });
   };
 
   const handlePurgeCache = () => {
@@ -359,6 +386,18 @@ export const RegistrationTable: React.FC<RegistrationTableProps> = ({
           >
             <Download className="w-3.5 h-3.5" />
             <span>Export CSV {isFiltered ? `(${filteredRegistrations.length})` : `(${registrations.length})`}</span>
+          </button>
+
+          {/* Direct PDF Table Export Button */}
+          <button
+            type="button"
+            onClick={() => handleExportPDF(false)}
+            disabled={filteredRegistrations.length === 0}
+            className="inline-flex items-center justify-center gap-1.5 h-10 px-3.5 rounded-xl bg-slate-950 hover:bg-slate-800 disabled:opacity-50 text-[#CCFF00] font-display font-bold text-xs border border-slate-900 transition-colors shadow-sm whitespace-nowrap"
+            title={isFiltered ? `Download PDF table for ${filteredRegistrations.length} filtered records` : `Download PDF table for all ${registrations.length} registrations`}
+          >
+            <FileDown className="w-3.5 h-3.5" />
+            <span>Export PDF {isFiltered ? `(${filteredRegistrations.length})` : `(${registrations.length})`}</span>
           </button>
         </div>
       </div>
