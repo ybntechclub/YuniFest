@@ -5,30 +5,33 @@ import { registrationStore } from '../lib/registrationStore';
 import { RegistrationRecord } from '../types/database';
 import { 
   AlertCircle, Loader2, ArrowRight, Mail, FileCheck2, RefreshCw,
-  Download, User, CheckCircle2, Ticket, HelpCircle, ShieldCheck, Printer, Clock
+  Download, User, Phone, CheckCircle2, Ticket, HelpCircle, ShieldCheck, Printer, Clock
 } from 'lucide-react';
 
 export const MyPassPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialRef = searchParams.get('ref') || searchParams.get('code') || '';
   const initialEmail = searchParams.get('email') || '';
+  const initialMobile = searchParams.get('mobile') || '';
 
   const [name, setName] = useState('');
   const [email, setEmail] = useState(initialEmail);
+  const [mobile, setMobile] = useState(initialMobile);
   const [isSearching, setIsSearching] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [passRecord, setPassRecord] = useState<RegistrationRecord | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Handle Pass Lookup by Name and/or Email with broad tolerance for non-technical users
+  // Handle Pass Lookup by Name, Email, and/or Mobile Number with broad tolerance
   const handleCheckPass = async () => {
     setErrorMsg(null);
     const cleanName = name.trim();
     const cleanEmail = email.trim();
+    const cleanMobile = mobile.trim();
 
-    if (!cleanName && !cleanEmail) {
-      setErrorMsg('Please enter your Name or Email Address to find your pass.');
+    if (!cleanName && !cleanEmail && !cleanMobile) {
+      setErrorMsg('Please enter your Name, Email Address, or Mobile Number to find your pass.');
       return;
     }
 
@@ -36,15 +39,22 @@ export const MyPassPage: React.FC = () => {
     setSearched(true);
 
     try {
-      // 1. Primary search by Name and Email
-      let record = await registrationStore.getRegistrationByNameAndEmail(cleanName, cleanEmail);
+      // 1. Primary multi-field search by Name, Email, and Mobile Number
+      let record = await registrationStore.getRegistrationByNameAndEmail(
+        cleanName,
+        cleanEmail,
+        cleanMobile
+      );
       
-      // 2. Tolerance fallback: check if user typed their mobile number or code in either field
-      if (!record && cleanName) {
-        record = await registrationStore.getRegistrationByReference(cleanName);
+      // 2. Tolerance fallback: check if user typed their pass code / roll no / mobile in any field
+      if (!record && cleanMobile) {
+        record = await registrationStore.getRegistrationByReference(cleanMobile);
       }
       if (!record && cleanEmail) {
         record = await registrationStore.getRegistrationByReference(cleanEmail);
+      }
+      if (!record && cleanName) {
+        record = await registrationStore.getRegistrationByReference(cleanName);
       }
 
       setPassRecord(record);
@@ -70,6 +80,7 @@ export const MyPassPage: React.FC = () => {
           if (rec) {
             setName(rec.full_name);
             setEmail(rec.email);
+            setMobile(rec.mobile || '');
           }
         })
         .catch(() => {})
@@ -98,7 +109,7 @@ export const MyPassPage: React.FC = () => {
     registration_code: 'YUNI-2026-VIP',
     full_name: name.trim() || 'Attendee Name',
     email: email.trim() || 'attendee@example.com',
-    mobile: '9876543210',
+    mobile: mobile.trim() || '9876543210',
     participant_type: 'ybn_student',
     institution_name: 'YBN University, Ranchi',
     course: 'B.Tech / Degree',
@@ -509,7 +520,7 @@ export const MyPassPage: React.FC = () => {
             MY FESTIVAL <span className="text-[#0A367B]">PASS</span>
           </h1>
           <p className="font-display text-slate-600 text-xs sm:text-sm leading-relaxed max-w-lg mx-auto">
-            Enter your registered Name and Email to view and download your official YUNIFEST 2026 entry pass.
+            Enter your registered Name, Email, or Mobile Number to view and download your official YUNIFEST 2026 entry pass.
           </p>
         </div>
 
@@ -528,7 +539,7 @@ export const MyPassPage: React.FC = () => {
                   ENTER PASS DETAILS
                 </h3>
                 <p className="font-display text-xs text-slate-500 mt-1">
-                  Fill in your registered name or email to view your pass and gate QR code.
+                  Fill in your registered name, email, or mobile number to view your pass and gate QR code.
                 </p>
               </div>
 
@@ -575,6 +586,25 @@ export const MyPassPage: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Mobile Number Input Field */}
+                <div>
+                  <label className="block font-headline text-xs uppercase font-extrabold tracking-wider text-slate-900 mb-1.5 flex items-center justify-between">
+                    <span>MOBILE NO :</span>
+                    <span className="font-mono text-[10px] text-slate-400 normal-case font-normal">10-digit registered number</span>
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="tel"
+                      inputMode="numeric"
+                      value={mobile}
+                      onChange={(e) => setMobile(e.target.value.replace(/[^\d+\s-]/g, ''))}
+                      placeholder="Enter registered 10-digit mobile number"
+                      className="w-full pl-11 pr-4 py-3.5 rounded-2xl bg-[#F6F7F9] border-[1.5px] border-slate-900 focus:border-[#0A367B] focus:bg-white text-sm text-slate-950 font-bold focus:outline-none transition-all placeholder:text-slate-400 placeholder:font-normal"
+                    />
+                    <Phone className="w-5 h-5 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  </div>
+                </div>
+
                 {/* Friendly Error Note */}
                 {errorMsg && (
                   <div className="p-3 rounded-xl bg-red-50 border border-red-300 text-red-700 text-xs font-bold flex items-center gap-2">
@@ -613,6 +643,7 @@ export const MyPassPage: React.FC = () => {
                     onClick={() => {
                       setName('');
                       setEmail('');
+                      setMobile('');
                       setSearched(false);
                       setPassRecord(null);
                       setErrorMsg(null);
@@ -647,7 +678,7 @@ export const MyPassPage: React.FC = () => {
                 </div>
                 <div className="flex items-center gap-2 text-[11px] font-mono text-slate-500">
                   <HelpCircle className="w-4 h-4 text-[#0A367B] shrink-0" />
-                  <span>You can also enter your 10-digit mobile number in the email field.</span>
+                  <span>You can also enter your YUNI Pass Code or Student ID in any field.</span>
                 </div>
               </div>
             </div>
@@ -834,7 +865,7 @@ export const MyPassPage: React.FC = () => {
                     </h3>
 
                     <p className="font-roboto font-bold text-xs text-slate-800 mt-1">
-                      No pass record for <span className="text-red-600 underline decoration-red-400">"{name || email || 'Attendee'}"</span>
+                      No pass record for <span className="text-red-600 underline decoration-red-400">"{name || email || mobile || 'Attendee'}"</span>
                     </p>
 
                     <p className="font-roboto font-normal text-[11px] sm:text-xs text-slate-500 mt-1.5 max-w-sm leading-relaxed">
@@ -866,7 +897,7 @@ export const MyPassPage: React.FC = () => {
                 /* Before search: No download button shown until user checks their pass */
                 <div className="w-full py-3 px-4 rounded-2xl bg-white border-[1.5px] border-dashed border-slate-300 text-center shadow-2xs">
                   <p className="font-roboto font-bold text-xs text-slate-600">
-                    Enter your Name or Email above &amp; click <span className="text-[#0A367B] font-black underline">"Check Pass"</span> to verify &amp; download your entry card.
+                    Enter your Name, Email, or Mobile above &amp; click <span className="text-[#0A367B] font-black underline">"Check Pass"</span> to verify &amp; download your entry card.
                   </p>
                 </div>
               ) : isSearching ? (

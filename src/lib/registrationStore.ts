@@ -1937,50 +1937,128 @@ class RegistrationStore {
     return local || null;
   }
 
-  // Lookup registration specifically by Name and/or Email (as requested in Wireframe Sketch 2)
-  async getRegistrationByNameAndEmail(name: string, email: string): Promise<RegistrationRecord | null> {
+  // Lookup registration by Name, Email, and/or Mobile No with multi-field scoring
+  async getRegistrationByNameAndEmail(
+    name: string,
+    email: string,
+    mobile: string = ''
+  ): Promise<RegistrationRecord | null> {
     const cleanName = (name || '').trim();
     const cleanEmail = (email || '').trim();
-    if (!cleanName && !cleanEmail) return null;
+    const rawDigits = (mobile || '').replace(/\D/g, '');
+    const searchDigits = rawDigits.length >= 10 ? rawDigits.slice(-10) : rawDigits;
+
+    if (!cleanName && !cleanEmail && searchDigits.length < 6) return null;
+
+    const lowerName = cleanName.toLowerCase();
+    const lowerEmail = cleanEmail.toLowerCase();
+
+    const escapeLikePattern = (val: string) =>
+      val.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_').trim();
+
+    const scoreCandidate = (row: RegistrationRecord): number => {
+      let score = 0;
+      const rowEmail = (row.email || '').trim().toLowerCase();
+      const rowName = (row.full_name || '').trim().toLowerCase();
+      const rowDigits = (row.mobile || '').replace(/\D/g, '');
+      const rowDigits10 = rowDigits.length >= 10 ? rowDigits.slice(-10) : rowDigits;
+
+      if (searchDigits.length >= 6) {
+        if (rowDigits10 === searchDigits || rowDigits === searchDigits) score += 12;
+        else if (rowDigits.includes(searchDigits)) score += 7;
+      }
+
+      if (lowerEmail) {
+        if (rowEmail === lowerEmail) score += 12;
+        else if (rowEmail.includes(lowerEmail)) score += 7;
+      }
+
+      if (lowerName) {
+        if (rowName === lowerName) score += 10;
+        else if (lowerName.length >= 2 && rowName.includes(lowerName)) score += 5;
+      }
+
+      if (
+        score > 0 &&
+        row.registration_status === 'confirmed' &&
+        !String(row.registration_code || '').startsWith('PENDING-')
+      ) {
+        score += 3;
+      }
+
+      return score;
+    };
 
     if (isSupabaseConfigured) {
       try {
-        let query = supabase.from('registrations').select('*');
-        if (cleanEmail && cleanName) {
-          query = query.or(`email.ilike.%${cleanEmail}%,full_name.ilike.%${cleanName}%`);
-        } else if (cleanEmail) {
-          query = query.ilike('email', `%${cleanEmail}%`);
-        } else {
-          query = query.ilike('full_name', `%${cleanName}%`);
+        const queries: PromiseLike<any>[] = [];
+
+        if (searchDigits.length >= 6) {
+          queries.push(
+            supabase
+              .from('registrations')
+              .select('*')
+              .ilike('mobile', `%${searchDigits}%`)
+              .order('created_at', { ascending: false })
+              .limit(10)
+          );
         }
 
-        const { data, error } = await query
-          .order('created_at', { ascending: false })
-          .limit(1);
+        if (cleanEmail) {
+          queries.push(
+            supabase
+              .from('registrations')
+              .select('*')
+              .ilike('email', `%${escapeLikePattern(cleanEmail)}%`)
+              .order('created_at', { ascending: false })
+              .limit(10)
+          );
+        }
 
-        if (!error && data && data.length > 0) {
-          const row = data[0];
-          return {
-            ...row,
-            event_name: this.getEventBySlugOrId(row.event_id)?.name || 'YUNIFEST 2026 Pass'
-          } as RegistrationRecord;
+        if (cleanName) {
+          queries.push(
+            supabase
+              .from('registrations')
+              .select('*')
+              .ilike('full_name', `%${escapeLikePattern(cleanName)}%`)
+              .order('created_at', { ascending: false })
+              .limit(15)
+          );
+        }
+
+        if (queries.length > 0) {
+          const results = await Promise.all(queries);
+          const candidateMap = new Map<string, RegistrationRecord>();
+
+          for (const res of results) {
+            if (!res?.error && Array.isArray(res.data)) {
+              for (const row of res.data) {
+                if (row?.id && !candidateMap.has(row.id)) {
+                  candidateMap.set(row.id, this.hydrateRecord(row));
+                }
+              }
+            }
+          }
+
+          if (candidateMap.size > 0) {
+            const ranked = Array.from(candidateMap.values()).sort(
+              (a, b) => scoreCandidate(b) - scoreCandidate(a)
+            );
+            return ranked[0];
+          }
         }
       } catch (err) {
         console.warn('Supabase getRegistrationByNameAndEmail error:', err);
       }
     }
 
-    // Local store fallback
-    const lowerName = cleanName.toLowerCase();
-    const lowerEmail = cleanEmail.toLowerCase();
-    const local = this.registrations.find(r => {
-      const matchEmail = cleanEmail && r.email?.toLowerCase().includes(lowerEmail);
-      const matchName = cleanName && r.full_name?.toLowerCase().includes(lowerName);
-      if (cleanEmail && cleanName) return matchEmail || matchName;
-      return matchEmail || matchName;
-    });
+    // Local store fallback with identical multi-field scoring
+    const scoredLocal = this.registrations
+      .map((r) => ({ row: r, score: scoreCandidate(r) }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score);
 
-    return local || null;
+    return scoredLocal.length > 0 ? scoredLocal[0].row : null;
   }
 
   // Configured Gate / Technical Verification Scanner PIN strictly from env
