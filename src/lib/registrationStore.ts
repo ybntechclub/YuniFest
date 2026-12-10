@@ -1109,8 +1109,41 @@ class RegistrationStore {
     this.registrations.unshift(newRecord);
     this.saveRegistrations();
 
-    // If Supabase is connected, attempt remote insert
+    // If Supabase is connected, attempt remote insert with idempotent recovery & transient retry
     if (isSupabaseConfigured) {
+      const rollbackOptimisticRecord = () => {
+        this.registrations = this.registrations.filter(r => r.id !== newRecord.id);
+        this.saveRegistrations();
+      };
+
+      const isTransientNetworkError = (msg?: string) => {
+        const lower = (msg || '').toLowerCase();
+        return (
+          lower.includes('failed to fetch') ||
+          lower.includes('networkerror') ||
+          lower.includes('load failed') ||
+          lower.includes('timed out') ||
+          lower.includes('fetch failed') ||
+          lower.includes('network')
+        );
+      };
+
+      const findSavedByCode = async (code: string) => {
+        try {
+          const { data: existingRows, error: findErr } = await supabase
+            .from('registrations')
+            .select('*')
+            .eq('registration_code', code)
+            .limit(1);
+          if (!findErr && existingRows && existingRows.length > 0) {
+            return existingRows[0];
+          }
+        } catch {
+          // ignore lookup failure during recovery check
+        }
+        return null;
+      };
+
       try {
         // Resolve event ID: if database uses UUIDs, map by slug or name
         let dbEventId = newRecord.event_id;
@@ -1129,7 +1162,7 @@ class RegistrationStore {
         const iksFmt = (newRecord.event_specific_data as any)?.iksFormat || null;
         const faceArt = (newRecord.event_specific_data as any)?.faceArtCategory || null;
 
-        const { data, error } = await supabase.from('registrations').insert({
+        const basePayload = {
           registration_code: newRecord.registration_code,
           event_id: dbEventId,
           participant_type: newRecord.participant_type,
@@ -1165,16 +1198,66 @@ class RegistrationStore {
           ramp_walk_theme: rampTheme,
           iks_presentation_format: iksFmt,
           face_art_category: faceArt,
-        }).select();
+        };
 
-        if (error) {
-          console.error('Supabase insert error:', error.message, error);
-          // Roll back optimistic local entry when cloud insert is rejected
-          this.registrations = this.registrations.filter(r => r.id !== newRecord.id);
-          this.saveRegistrations();
+        let lastError: any = null;
+        let savedRow: any = null;
 
+        for (let attempt = 0; attempt < 2; attempt++) {
+          if (attempt > 0) {
+            const recovered = await findSavedByCode(newRecord.registration_code);
+            if (recovered) {
+              savedRow = recovered;
+              lastError = null;
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, 750));
+          }
+
+          const { data, error } = await supabase
+            .from('registrations')
+            .insert(basePayload)
+            .select();
+
+          if (!error) {
+            savedRow = data && data.length > 0 ? data[0] : null;
+            lastError = null;
+            break;
+          }
+
+          lastError = error;
+
+          // If unique violation happened (e.g., attempt 1 succeeded before response dropped), recover saved row by code
           if (error.code === '23505') {
+            const recovered = await findSavedByCode(newRecord.registration_code);
+            if (recovered && recovered.email?.trim().toLowerCase() === cleanEmail) {
+              savedRow = recovered;
+              lastError = null;
+              break;
+            }
+
             const errText = `${error.message || ''} ${error.details || ''} ${error.hint || ''}`.toLowerCase();
+            if (errText.includes('registration_code') && isCashPayment && attempt === 0) {
+              const freshCode = generateRegistrationCode();
+              newRecord.registration_code = freshCode;
+              basePayload.registration_code = freshCode;
+              this.saveRegistrations();
+              continue;
+            }
+            break;
+          }
+
+          if (!isTransientNetworkError(error.message)) {
+            break;
+          }
+        }
+
+        if (lastError) {
+          console.error('Supabase insert error:', lastError.message, lastError);
+          rollbackOptimisticRecord();
+
+          if (lastError.code === '23505') {
+            const errText = `${lastError.message || ''} ${lastError.details || ''} ${lastError.hint || ''}`.toLowerCase();
             if (errText.includes('transaction_id') || errText.includes('uq_registrations_transaction_id')) {
               return {
                 success: false,
@@ -1186,17 +1269,40 @@ class RegistrationStore {
               error: `A registration with ID "${newRecord.student_id_number}" or email "${newRecord.email}" already exists for this event.`
             };
           }
+
+          if (isTransientNetworkError(lastError.message)) {
+            return {
+              success: false,
+              error: `Network connection failed while saving to Supabase (${lastError.message}). Check campus Wi-Fi / hotspot and tap Confirm again.`
+            };
+          }
+
           return {
             success: false,
-            error: `Failed to save to Supabase: ${error.message}`
+            error: `Failed to save to Supabase: ${lastError.message}`
           };
-        } else {
-          console.log('Successfully saved registration');
         }
+
+        if (savedRow) {
+          const hydrated = this.hydrateRecord(savedRow);
+          const idx = this.registrations.findIndex(r => r.id === newRecord.id);
+          if (idx !== -1) this.registrations[idx] = hydrated;
+          this.saveRegistrations();
+          console.log('Successfully saved registration');
+          return { success: true, data: hydrated };
+        }
+        console.log('Successfully saved registration');
       } catch (err: any) {
         console.error('Supabase remote push failed:', err);
-        this.registrations = this.registrations.filter(r => r.id !== newRecord.id);
-        this.saveRegistrations();
+        const recovered = await findSavedByCode(newRecord.registration_code);
+        if (recovered) {
+          const hydrated = this.hydrateRecord(recovered);
+          const idx = this.registrations.findIndex(r => r.id === newRecord.id);
+          if (idx !== -1) this.registrations[idx] = hydrated;
+          this.saveRegistrations();
+          return { success: true, data: hydrated };
+        }
+        rollbackOptimisticRecord();
         return {
           success: false,
           error: `Network error saving to Supabase: ${err.message || 'Check your internet connection'}`
