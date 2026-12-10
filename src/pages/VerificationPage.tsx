@@ -2,9 +2,9 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Link } from 'react-router-dom';
 import {
   ShieldCheck, Lock, Eye, EyeOff, AlertCircle, CheckCircle2, Clock, XCircle,
-  Search, Volume2, VolumeX, QrCode, Users, MapPin, Phone, Mail, GraduationCap,
-  Building2, Calendar, Gamepad2, Shirt, Sparkles, Palette, RotateCcw, ArrowLeft,
-  CreditCard, ScanLine, Zap, ShieldAlert, Check, ExternalLink
+  Search, Volume2, VolumeX, QrCode, Users, Phone, Building2, Calendar,
+  RotateCcw, ArrowLeft, CreditCard, ScanLine, Zap, ShieldAlert, ExternalLink,
+  Download, RefreshCw, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { QrScannerViewport } from '../components/verification/QrScannerViewport';
 import { registrationStore } from '../lib/registrationStore';
@@ -61,10 +61,11 @@ function detectDefaultFestivalDay(): FestivalCheckInDay {
 
 function resolveDayNames(record: RegistrationRecord) {
   const eventData = record.event_specific_data || {};
-  const selectedByDay = eventData.selectedEventsByDay || {};
+  const topDay = record.selected_events_by_day || {};
+  const innerDay = eventData.selectedEventsByDay || {};
   const fallbackName = (record.event_name || '').toLowerCase();
 
-  const day1 = selectedByDay.day_1?.name || (
+  const day1 = topDay.day_1?.name || innerDay.day_1?.name || (
     fallbackName.includes('gaming') ? 'Gaming Tournament (Free Fire & BGMI)' :
     fallbackName.includes('face') ? 'Face Painting & Tattoo Making' :
     fallbackName.includes('model') ? 'Model Representation' :
@@ -76,7 +77,7 @@ function resolveDayNames(record: RegistrationRecord) {
     'General Visitor / Campus Access'
   );
 
-  const day2 = selectedByDay.day_2?.name || (
+  const day2 = topDay.day_2?.name || innerDay.day_2?.name || (
     fallbackName.includes('dance') ? 'Dance Competition' :
     fallbackName.includes('singing') ? 'Singing Competition' :
     fallbackName.includes('treasure') ? 'Treasure Hunting' :
@@ -85,7 +86,7 @@ function resolveDayNames(record: RegistrationRecord) {
     'General Visitor / Campus Access'
   );
 
-  const day3 = selectedByDay.day_3?.name || (
+  const day3 = topDay.day_3?.name || innerDay.day_3?.name || (
     fallbackName.includes('ramp') ? 'Ramp Walk / Fashion Show' :
     'Grand Runway & EDM DJ Concert'
   );
@@ -103,6 +104,27 @@ function formatTime(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+function getLatestCheckInEntry(record: RegistrationRecord): PassCheckInEntry | null {
+  const checkIns = record.event_specific_data?.checkIns as
+    | Partial<Record<FestivalCheckInDay, PassCheckInEntry>>
+    | undefined;
+  if (!checkIns) return null;
+
+  let latest: PassCheckInEntry | null = null;
+  let latestMs = -1;
+
+  for (const dk of ['day_1', 'day_2', 'day_3'] as FestivalCheckInDay[]) {
+    const entry = checkIns[dk];
+    if (!entry) continue;
+    const ms = entry.checkedInAt ? new Date(entry.checkedInAt).getTime() : 0;
+    if (!latest || ms >= latestMs) {
+      latest = { ...entry, day: entry.day || dk };
+      latestMs = Number.isFinite(ms) ? ms : 0;
+    }
+  }
+  return latest;
 }
 
 export const VerificationPage: React.FC = () => {
@@ -137,6 +159,27 @@ export const VerificationPage: React.FC = () => {
   const [outcome, setOutcome] = useState<ScanOutcome | null>(null);
   const [history, setHistory] = useState<ScanHistoryEntry[]>([]);
 
+  // Verified & Admitted Candidates list controls (bottom directory)
+  const [verifiedScope, setVerifiedScope] = useState<'selected_day' | 'all_days'>('selected_day');
+  const [verifiedSearch, setVerifiedSearch] = useState('');
+  const [verifiedGateFilter, setVerifiedGateFilter] = useState('all');
+  const [verifiedPage, setVerifiedPage] = useState(1);
+  const [isRefreshingList, setIsRefreshingList] = useState(false);
+
+  const VERIFIED_PAGE_SIZE = 25;
+
+  const upsertRegistrationInState = useCallback((updatedRecord: RegistrationRecord) => {
+    setAllRegistrations((prev) => {
+      const idx = prev.findIndex((r) => r.id === updatedRecord.id);
+      if (idx !== -1) {
+        const next = [...prev];
+        next[idx] = updatedRecord;
+        return next;
+      }
+      return [updatedRecord, ...prev];
+    });
+  }, []);
+
   const verifierLabel = useMemo(() => {
     try {
       const adminRaw = sessionStorage.getItem('yunifest_admin_auth');
@@ -150,10 +193,15 @@ export const VerificationPage: React.FC = () => {
     return `Tech Gate (${gateName})`;
   }, [gateName]);
 
-  const loadStatsSnapshot = useCallback(async () => {
-    await registrationStore.getEvents();
-    const regs = await registrationStore.getRegistrations();
-    setAllRegistrations(regs);
+  const loadStatsSnapshot = useCallback(async (withSpinner = false) => {
+    if (withSpinner) setIsRefreshingList(true);
+    try {
+      await registrationStore.getEvents();
+      const regs = await registrationStore.getRegistrations();
+      setAllRegistrations(regs);
+    } finally {
+      if (withSpinner) setIsRefreshingList(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -161,6 +209,10 @@ export const VerificationPage: React.FC = () => {
       loadStatsSnapshot();
     }
   }, [isUnlocked, loadStatsSnapshot]);
+
+  useEffect(() => {
+    setVerifiedPage(1);
+  }, [selectedDay, verifiedScope, verifiedSearch, verifiedGateFilter]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -287,6 +339,7 @@ export const VerificationPage: React.FC = () => {
       const existingToday = checkIns[selectedDay];
 
       if (existingToday) {
+        upsertRegistrationInState(record);
         const nextOutcome: ScanOutcome = {
           verdict: 'duplicate',
           title: `ALREADY CHECKED IN (${DAY_META[selectedDay].label.toUpperCase()})`,
@@ -313,6 +366,7 @@ export const VerificationPage: React.FC = () => {
         );
 
         if (markRes.alreadyCheckedIn && markRes.existingCheckIn) {
+          if (markRes.record) upsertRegistrationInState(markRes.record);
           const dupOutcome: ScanOutcome = {
             verdict: 'duplicate',
             title: `ALREADY CHECKED IN (${DAY_META[selectedDay].label.toUpperCase()})`,
@@ -331,9 +385,7 @@ export const VerificationPage: React.FC = () => {
 
         const updatedRecord = markRes.record || record;
         if (markRes.success && markRes.record) {
-          setAllRegistrations((prev) =>
-            prev.map((r) => (r.id === markRes.record!.id ? markRes.record! : r))
-          );
+          upsertRegistrationInState(markRes.record);
         }
 
         const okOutcome: ScanOutcome = {
@@ -385,6 +437,7 @@ export const VerificationPage: React.FC = () => {
     setIsMutatingCheckIn(false);
 
     if (res.alreadyCheckedIn && res.existingCheckIn) {
+      if (res.record) upsertRegistrationInState(res.record);
       triggerScanFeedback('duplicate', isMuted);
       setOutcome((prev) =>
         prev
@@ -403,9 +456,7 @@ export const VerificationPage: React.FC = () => {
 
     if (res.success && res.record) {
       triggerScanFeedback('valid', isMuted);
-      setAllRegistrations((prev) =>
-        prev.map((r) => (r.id === res.record!.id ? res.record! : r))
-      );
+      upsertRegistrationInState(res.record);
       setOutcome((prev) =>
         prev
           ? {
@@ -424,22 +475,24 @@ export const VerificationPage: React.FC = () => {
     }
   };
 
-  const handleUndoDayCheckIn = async (dayKey: FestivalCheckInDay) => {
-    if (!outcome?.record) return;
-    if (!window.confirm(`Reset ${DAY_META[dayKey].label} check-in for ${outcome.record.full_name}?`)) {
+  const handleUndoDayCheckIn = async (
+    dayKey: FestivalCheckInDay,
+    targetRecord?: RegistrationRecord
+  ) => {
+    const rec = targetRecord || outcome?.record;
+    if (!rec) return;
+    if (!window.confirm(`Reset ${DAY_META[dayKey].label} check-in for ${rec.full_name}?`)) {
       return;
     }
 
     setIsMutatingCheckIn(true);
-    const res = await registrationStore.undoPassDayCheckIn(outcome.record.id, dayKey);
+    const res = await registrationStore.undoPassDayCheckIn(rec.id, dayKey);
     setIsMutatingCheckIn(false);
 
     if (res.success && res.record) {
-      setAllRegistrations((prev) =>
-        prev.map((r) => (r.id === res.record!.id ? res.record! : r))
-      );
+      upsertRegistrationInState(res.record);
       setOutcome((prev) =>
-        prev
+        prev && prev.record?.id === res.record!.id
           ? {
               ...prev,
               verdict: dayKey === selectedDay ? 'valid' : prev.verdict,
@@ -457,6 +510,28 @@ export const VerificationPage: React.FC = () => {
     }
   };
 
+  const handleInspectVerifiedCandidate = (
+    reg: RegistrationRecord,
+    entry: PassCheckInEntry
+  ) => {
+    const dayKey: FestivalCheckInDay = entry.day || selectedDay;
+    const activeDayEntry =
+      (reg.event_specific_data?.checkIns?.[selectedDay] as PassCheckInEntry | undefined) || entry;
+    const effectiveDay: FestivalCheckInDay = activeDayEntry.day || dayKey;
+    setOutcome({
+      verdict: 'valid',
+      title: `VERIFIED PASS • ADMITTED (${DAY_META[effectiveDay].label.toUpperCase()})`,
+      subtitle: `Checked in at ${formatTime(activeDayEntry.checkedInAt)} via ${activeDayEntry.gate}`,
+      scannedCode: reg.registration_code,
+      matchedBy: 'code',
+      record: reg,
+      existingCheckIn: activeDayEntry,
+      checkedInJustNow: false,
+      scannedAt: activeDayEntry.checkedInAt || new Date().toISOString(),
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const stats = useMemo(() => {
     const confirmedList = allRegistrations.filter(
       (r) => r.registration_status === 'confirmed' && !String(r.registration_code || '').startsWith('PENDING-')
@@ -471,6 +546,142 @@ export const VerificationPage: React.FC = () => {
       sessionScans: history.length,
     };
   }, [allRegistrations, selectedDay, history.length]);
+
+  const verifiedData = useMemo(() => {
+    const confirmedList = allRegistrations.filter(
+      (r) => r.registration_status === 'confirmed' && !String(r.registration_code || '').startsWith('PENDING-')
+    );
+
+    const allDayCount = confirmedList.filter((r) => Boolean(getLatestCheckInEntry(r))).length;
+
+    const entries = confirmedList
+      .map((rec) => {
+        const regCheckIns = (rec.event_specific_data?.checkIns || {}) as Partial<
+          Record<FestivalCheckInDay, PassCheckInEntry>
+        >;
+        const primaryEntry =
+          verifiedScope === 'selected_day'
+            ? regCheckIns[selectedDay] || null
+            : getLatestCheckInEntry(rec);
+
+        if (!primaryEntry) return null;
+
+        const normalizedEntry: PassCheckInEntry = {
+          ...primaryEntry,
+          day: primaryEntry.day || selectedDay,
+        };
+        const checkedInAtMs = normalizedEntry.checkedInAt
+          ? new Date(normalizedEntry.checkedInAt).getTime()
+          : 0;
+
+        return {
+          record: rec,
+          primaryEntry: normalizedEntry,
+          checkIns: regCheckIns,
+          checkedInAtMs: Number.isFinite(checkedInAtMs) ? checkedInAtMs : 0,
+          itinerary: resolveDayNames(rec),
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .sort((a, b) => b.checkedInAtMs - a.checkedInAtMs);
+
+    const gateSet = new Set<string>(GATE_PRESETS);
+    for (const item of entries) {
+      if (item.primaryEntry.gate) gateSet.add(item.primaryEntry.gate);
+    }
+
+    const q = verifiedSearch.trim().toLowerCase();
+    const filtered = entries.filter((item) => {
+      if (verifiedGateFilter !== 'all') {
+        const matchesGate =
+          verifiedScope === 'selected_day'
+            ? item.primaryEntry.gate === verifiedGateFilter
+            : Object.values(item.checkIns).some((e) => e?.gate === verifiedGateFilter);
+        if (!matchesGate) return false;
+      }
+
+      if (!q) return true;
+      const r = item.record;
+      return (
+        r.full_name.toLowerCase().includes(q) ||
+        r.registration_code.toLowerCase().includes(q) ||
+        r.student_id_number.toLowerCase().includes(q) ||
+        r.mobile.toLowerCase().includes(q) ||
+        r.institution_name.toLowerCase().includes(q) ||
+        (r.email && r.email.toLowerCase().includes(q)) ||
+        (r.team_name && r.team_name.toLowerCase().includes(q))
+      );
+    });
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / VERIFIED_PAGE_SIZE));
+    const safePage = Math.min(verifiedPage, totalPages);
+    const startIdx = (safePage - 1) * VERIFIED_PAGE_SIZE;
+    const paged = filtered.slice(startIdx, startIdx + VERIFIED_PAGE_SIZE);
+
+    return {
+      totalForScope: entries.length,
+      allDayCount,
+      gates: Array.from(gateSet),
+      filtered,
+      paged,
+      totalPages,
+      safePage,
+      startIdx,
+    };
+  }, [allRegistrations, selectedDay, verifiedScope, verifiedSearch, verifiedGateFilter, verifiedPage]);
+
+  const handleExportVerifiedCSV = () => {
+    const escapeCsv = (val: unknown) => `"${String(val ?? '').replace(/"/g, '""')}"`;
+    const headers = [
+      'Pass Code',
+      'Full Name',
+      'Roll No / Student ID',
+      'Participant Type',
+      'Institution',
+      'Mobile',
+      'Email',
+      'Check-In Day',
+      'Check-In Time',
+      'Gate',
+      'Verified By',
+      'Day 1 Event',
+      'Day 2 Event',
+      'Day 3 Event',
+      'Team Name',
+    ];
+
+    const rows = verifiedData.filtered.map(({ record: r, primaryEntry: pe, itinerary: it }) =>
+      [
+        escapeCsv(r.registration_code),
+        escapeCsv(r.full_name),
+        escapeCsv(r.student_id_number),
+        escapeCsv(r.participant_type === 'ybn_student' ? 'YBN Student' : 'Visitor'),
+        escapeCsv(r.institution_name),
+        escapeCsv(r.mobile),
+        escapeCsv(r.email),
+        escapeCsv(DAY_META[pe.day || selectedDay]?.label || pe.day),
+        escapeCsv(pe.checkedInAt ? formatTime(pe.checkedInAt) : ''),
+        escapeCsv(pe.gate),
+        escapeCsv(pe.verifiedBy),
+        escapeCsv(it.day1),
+        escapeCsv(it.day2),
+        escapeCsv(it.day3),
+        escapeCsv(r.team_name || ''),
+      ].join(',')
+    );
+
+    const csvContent = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const label = verifiedScope === 'selected_day' ? selectedDay : 'all-days';
+    link.setAttribute('download', `yunifest-2026-verified-${label}-${new Date().toISOString().slice(0, 10)}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   // LOCK SCREEN VIEW
   if (!isUnlocked) {
@@ -760,9 +971,22 @@ export const VerificationPage: React.FC = () => {
                     <input
                       type="text"
                       value={manualQuery}
-                      onChange={(e) => setManualQuery(e.target.value)}
+                      onChange={(e) => {
+                        const el = e.target;
+                        const start = el.selectionStart;
+                        const end = el.selectionEnd;
+                        setManualQuery(el.value.toUpperCase());
+                        if (start !== null && end !== null) {
+                          requestAnimationFrame(() => {
+                            if (document.activeElement === el) {
+                              el.setSelectionRange(start, end);
+                            }
+                          });
+                        }
+                      }}
+                      autoCapitalize="characters"
                       placeholder="e.g. YUNI-2026-G5FA or 9876543210"
-                      className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#F6F7F9] border-[1.5px] border-slate-900 focus:border-[#2B59FF] font-mono text-xs sm:text-sm font-bold text-slate-950 focus:outline-none"
+                      className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#F6F7F9] border-[1.5px] border-slate-900 focus:border-[#2B59FF] font-mono text-xs sm:text-sm font-bold text-slate-950 uppercase placeholder:normal-case focus:outline-none"
                     />
                   </div>
                   <button
@@ -1152,6 +1376,300 @@ export const VerificationPage: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* BOTTOM FULL-WIDTH: Verified & Admitted Candidates Directory */}
+        <section
+          aria-label="Verified & Admitted Candidates List"
+          className="p-4 sm:p-6 rounded-[28px] bg-white border-[1.5px] border-slate-900 shadow-solid-pop space-y-4"
+        >
+          {/* Section Header + Scope Toggle + Sync/Export */}
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3.5 border-b border-slate-200">
+            <div>
+              <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-emerald-700 flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>
+                  [ VERIFIED &amp; ADMITTED LIST •{' '}
+                  {verifiedScope === 'selected_day'
+                    ? `${DAY_META[selectedDay].label.toUpperCase()} (${DAY_META[selectedDay].dateLabel})`
+                    : 'ALL FESTIVAL DAYS (D1–D3)'}{' '}
+                  ]
+                </span>
+              </span>
+              <h2 className="font-headline font-black text-lg sm:text-xl text-slate-950 uppercase mt-0.5">
+                Scanned Verified Candidates ({verifiedData.filtered.length})
+              </h2>
+              <p className="text-xs text-slate-600 font-display">
+                Live list of passes successfully verified &amp; checked in across all gates (newest scan first).
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {/* Day Scope Switcher */}
+              <div className="inline-flex rounded-xl bg-[#F6F7F9] p-1 border border-slate-300 font-mono text-[11px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setVerifiedScope('selected_day')}
+                  className={`px-3 py-1.5 rounded-lg transition-all ${
+                    verifiedScope === 'selected_day'
+                      ? 'bg-slate-950 text-[#CCFF00]'
+                      : 'text-slate-600 hover:text-slate-950'
+                  }`}
+                >
+                  {DAY_META[selectedDay].label} ({stats.checkedInToday})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVerifiedScope('all_days')}
+                  className={`px-3 py-1.5 rounded-lg transition-all ${
+                    verifiedScope === 'all_days'
+                      ? 'bg-slate-950 text-[#CCFF00]'
+                      : 'text-slate-600 hover:text-slate-950'
+                  }`}
+                >
+                  All Days ({verifiedData.allDayCount})
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={isRefreshingList}
+                onClick={() => loadStatsSnapshot(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-60 text-slate-800 font-mono text-xs font-bold border border-slate-300 transition-colors"
+                title="Refresh verified candidates list from database"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingList ? 'animate-spin text-[#2B59FF]' : ''}`} />
+                <span>{isRefreshingList ? 'Syncing...' : 'Refresh List'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={verifiedData.filtered.length === 0}
+                onClick={handleExportVerifiedCSV}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#FEF08A] hover:bg-yellow-300 disabled:opacity-50 text-slate-950 font-mono text-xs font-bold border border-slate-900 transition-colors"
+                title="Download verified candidates list as CSV"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Export CSV ({verifiedData.filtered.length})</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Search & Gate Filter Row */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={verifiedSearch}
+                onChange={(e) => setVerifiedSearch(e.target.value)}
+                placeholder="Search verified candidate by name, YUNI code, roll no, mobile, college..."
+                className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#F6F7F9] border-[1.5px] border-slate-900 focus:border-[#2B59FF] font-mono text-xs font-bold text-slate-950 focus:outline-none"
+              />
+            </div>
+
+            <select
+              value={verifiedGateFilter}
+              onChange={(e) => setVerifiedGateFilter(e.target.value)}
+              aria-label="Filter verified candidates by gate"
+              className="h-10 px-3 rounded-xl bg-white border border-slate-300 font-mono text-xs font-bold text-slate-800 focus:outline-none sm:w-52"
+            >
+              <option value="all">All Gates ({verifiedData.totalForScope})</option>
+              {verifiedData.gates.map((g) => (
+                <option key={g} value={g}>
+                  {g}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Verified Candidate Table */}
+          {verifiedData.filtered.length === 0 ? (
+            <div className="p-8 rounded-2xl bg-[#F6F7F9] border border-dashed border-slate-300 text-center font-mono text-xs text-slate-600 space-y-1">
+              <p className="font-bold text-slate-800">
+                {verifiedData.totalForScope === 0
+                  ? `No passes have been checked in for ${
+                      verifiedScope === 'selected_day' ? DAY_META[selectedDay].label : 'any day'
+                    } yet.`
+                  : 'No verified candidates matched your search or gate filter.'}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Scan a valid QR pass with Auto-Admit ON or tap "Mark Entry" to log verified participants here.
+              </p>
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-2xl border border-slate-200">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#F6F7F9] border-b border-slate-200 text-slate-600 font-mono text-[11px] uppercase tracking-wider">
+                    <th className="py-3 px-3.5"># &amp; Check-In</th>
+                    <th className="py-3 px-3.5">Pass Code</th>
+                    <th className="py-3 px-3.5">Candidate</th>
+                    <th className="py-3 px-3.5">Event / Entry Days</th>
+                    <th className="py-3 px-3.5">Gate &amp; Verifier</th>
+                    <th className="py-3 px-3.5 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {verifiedData.paged.map((item, idx) => {
+                    const { record: rec, primaryEntry: pe, checkIns: recCheckIns, itinerary: it } = item;
+                    const rowNumber = verifiedData.startIdx + idx + 1;
+                    const activeDay = pe.day || selectedDay;
+                    const eventForDay =
+                      activeDay === 'day_1' ? it.day1 : activeDay === 'day_2' ? it.day2 : it.day3;
+                    const isSelectedRow = outcome?.record?.id === rec.id;
+
+                    return (
+                      <tr
+                        key={`${rec.id}-${activeDay}`}
+                        onClick={() => handleInspectVerifiedCandidate(rec, pe)}
+                        className={`cursor-pointer transition-colors ${
+                          isSelectedRow ? 'bg-emerald-50/70' : 'hover:bg-slate-50'
+                        }`}
+                      >
+                        <td className="py-3 px-3.5 font-mono whitespace-nowrap">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-bold text-slate-400">#{rowNumber}</span>
+                            <span className="font-bold text-emerald-700">
+                              {pe.checkedInAt ? formatTime(pe.checkedInAt) : 'Logged'}
+                            </span>
+                          </div>
+                          <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 border border-emerald-300 text-[9px] font-black uppercase">
+                            {DAY_META[activeDay].label} ✓
+                          </span>
+                        </td>
+
+                        <td className="py-3 px-3.5 whitespace-nowrap">
+                          <div className="font-mono font-black text-[#2B59FF]">
+                            {rec.registration_code}
+                          </div>
+                          <span
+                            className={`inline-block mt-0.5 font-mono text-[9px] font-bold px-1.5 py-0.5 rounded-full border ${
+                              rec.participant_type === 'ybn_student'
+                                ? 'bg-[#FEF08A] text-slate-950 border-slate-900'
+                                : 'bg-[#E0E7FF] text-[#2B59FF] border-blue-300'
+                            }`}
+                          >
+                            {rec.participant_type === 'ybn_student' ? 'YBN STUDENT' : 'VISITOR'}
+                          </span>
+                        </td>
+
+                        <td className="py-3 px-3.5">
+                          <div className="font-bold text-slate-950">{rec.full_name}</div>
+                          <div className="font-mono text-[10px] text-slate-600">
+                            {rec.student_id_number} • {rec.mobile}
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate max-w-[200px]">
+                            {rec.institution_name}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3.5 max-w-[220px]">
+                          <div className="font-semibold text-slate-900 truncate" title={eventForDay}>
+                            {eventForDay}
+                          </div>
+                          {rec.team_name && (
+                            <div className="font-mono text-[10px] font-bold text-[#2B59FF] truncate">
+                              Team: {rec.team_name}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap gap-1 mt-1 font-mono text-[9px]">
+                            {(['day_1', 'day_2', 'day_3'] as FestivalCheckInDay[]).map((dk) => (
+                              <span
+                                key={dk}
+                                className={`px-1.5 py-0.5 rounded border font-bold ${
+                                  recCheckIns[dk]
+                                    ? 'bg-emerald-600 text-white border-emerald-700'
+                                    : 'bg-slate-100 text-slate-400 border-slate-200'
+                                }`}
+                              >
+                                {dk === 'day_1' ? 'D1' : dk === 'day_2' ? 'D2' : 'D3'}
+                                {recCheckIns[dk] ? ' ✓' : ''}
+                              </span>
+                            ))}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3.5 font-mono whitespace-nowrap">
+                          <div className="font-bold text-slate-800 text-[11px]">{pe.gate || 'Main Gate'}</div>
+                          <div className="text-[10px] text-slate-500 truncate max-w-[160px]" title={pe.verifiedBy}>
+                            {pe.verifiedBy || 'Gate Staff'}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3.5 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleInspectVerifiedCandidate(rec, pe);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#F6F7F9] hover:bg-slate-200 border border-slate-300 font-mono text-[10px] font-bold text-slate-800"
+                              title="Open full pass card above"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>View</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isMutatingCheckIn}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleUndoDayCheckIn(activeDay, rec);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 font-mono text-[10px] font-bold text-red-700 disabled:opacity-50"
+                              title={`Reset ${DAY_META[activeDay].label} check-in`}
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Undo</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* Pagination Footer */}
+          {verifiedData.filtered.length > VERIFIED_PAGE_SIZE && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 font-mono text-xs text-slate-600">
+              <span>
+                Showing{' '}
+                <strong>
+                  {verifiedData.startIdx + 1}–
+                  {Math.min(verifiedData.startIdx + VERIFIED_PAGE_SIZE, verifiedData.filtered.length)}
+                </strong>{' '}
+                of <strong>{verifiedData.filtered.length}</strong> verified candidates
+              </span>
+              <div className="inline-flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={verifiedData.safePage <= 1}
+                  onClick={() => setVerifiedPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-40 font-bold"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>Prev</span>
+                </button>
+                <span className="px-2 font-bold text-slate-900">
+                  Page {verifiedData.safePage} / {verifiedData.totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={verifiedData.safePage >= verifiedData.totalPages}
+                  onClick={() => setVerifiedPage((p) => Math.min(verifiedData.totalPages, p + 1))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-40 font-bold"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
       </main>
     </div>
   );
